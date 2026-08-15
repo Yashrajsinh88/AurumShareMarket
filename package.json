@@ -1,0 +1,13 @@
+{
+  "name": "aurum-intelligence",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.16.0",
+  "scripts": {
+    "dev": "pnpm --filter @aurum/web dev",
+    "build": "pnpm --filter @aurum/web build",
+    "lint": "pnpm --filter @aurum/web lint",
+    "typecheck": "pnpm --filter @aurum/web typecheck",
+    "test": "pnpm --filter @aurum/web test"
+  }
+}

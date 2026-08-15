@@ -1,0 +1,19 @@
+services:
+  api:
+    environment:
+      SSL_CERT_FILE: /run/secrets/aurum_runtime_ca_bundle
+    secrets: [aurum_runtime_ca_bundle]
+
+  worker:
+    environment:
+      SSL_CERT_FILE: /run/secrets/aurum_runtime_ca_bundle
+    secrets: [aurum_runtime_ca_bundle]
+
+  scheduler:
+    environment:
+      SSL_CERT_FILE: /run/secrets/aurum_runtime_ca_bundle
+    secrets: [aurum_runtime_ca_bundle]
+
+secrets:
+  aurum_runtime_ca_bundle:
+    file: ${AURUM_RUNTIME_CA_BUNDLE:?Set AURUM_RUNTIME_CA_BUNDLE to an operator-managed combined CA bundle}

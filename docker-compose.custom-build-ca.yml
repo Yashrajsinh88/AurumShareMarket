@@ -1,0 +1,20 @@
+services:
+  api:
+    build:
+      secrets: [custom_ca]
+
+  worker:
+    build:
+      secrets: [custom_ca]
+
+  scheduler:
+    build:
+      secrets: [custom_ca]
+
+  web:
+    build:
+      secrets: [custom_ca]
+
+secrets:
+  custom_ca:
+    file: ${AURUM_BUILD_CA_FILE:?Set AURUM_BUILD_CA_FILE to the custom public CA certificate}
