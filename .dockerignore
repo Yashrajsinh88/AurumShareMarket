@@ -27,3 +27,11 @@ infra/certs/*
 **/*.pfx
 playwright-report
 test-results
+
+backups/
+.env.*
+!.env.example
+!.env.production.example
+
+.agents/
+.claude/

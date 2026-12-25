@@ -151,6 +151,7 @@ services:
       - "${APP_PORT:-8080}:80"
     volumes:
       - ./infra/nginx/nginx.production.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/trusted-proxies:/etc/nginx/trusted-proxies:ro
     depends_on:
       api:
         condition: service_healthy

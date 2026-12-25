@@ -1,0 +1,11 @@
+# Use -p aurum-live and --env-file .env.live for separate volumes and settings.
+services:
+  api:
+    env_file: .env.live
+  worker:
+    env_file: .env.live
+  scheduler:
+    env_file: .env.live
+  nginx:
+    ports: !override
+      - "127.0.0.1:${APP_PORT:-8081}:80"

@@ -1,7 +1,7 @@
 export type DataMode = "demo" | "live";
 export type Freshness = "LIVE" | "DELAYED" | "EOD" | "HISTORICAL" | "STALE" | "UNAVAILABLE";
 export type DataQuality = "VALID" | "SUSPECT" | "INVALID" | "UNAVAILABLE";
-export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1D" | "1W";
+export type Timeframe = "5m" | "15m" | "30m" | "1h" | "4h" | "1D" | "1W";
 
 export interface NormalizedQuote {
   instrument: string;
@@ -752,6 +752,47 @@ export interface NewsImpactAlert {
 export interface NewsAlertFeed {
   as_of: string;
   alerts: NewsImpactAlert[];
+}
+
+export type AlertSourceType = "NEWS" | "SETUP";
+export type AlertStatus = "ACTIVE" | "ACKNOWLEDGED" | "DISMISSED";
+export type AlertSeverity = "HIGH" | "MEDIUM" | "LOW";
+
+export interface AlertEvent {
+  id: string;
+  source_type: AlertSourceType;
+  reference_id: string | null;
+  instrument: string | null;
+  alert_type: string;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  triggered_at: string;
+  status: AlertStatus;
+  freshness: Freshness;
+  quality: DataQuality;
+  payload: Record<string, unknown>;
+}
+
+export interface AlertEventFeed {
+  as_of: string;
+  total: number;
+  active_filters: Record<string, string | string[]>;
+  alerts: AlertEvent[];
+  limit: number;
+  offset: number;
+  reason: string | null;
+}
+
+export interface AlertEventSummary {
+  as_of: string;
+  total: number;
+  active: number;
+  acknowledged: number;
+  dismissed: number;
+  by_source_type: Record<string, number>;
+  by_severity: Record<string, number>;
+  most_recent_at: string | null;
 }
 
 export type SetupMarket = "GOLD" | "INDIA";

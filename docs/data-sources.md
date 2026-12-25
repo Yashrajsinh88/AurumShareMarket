@@ -4,7 +4,7 @@
 
 `demo` is the safe default. `DemoMarketDataProvider` replays deterministic, locally generated candles for XAUUSD and 18 India instruments: NIFTY, BANKNIFTY, four sector indices, and twelve equities. Payloads use source `demo_replay`, data mode `demo`, and freshness `HISTORICAL`. The user interface shows `DEMO DATA` prominently. These fixtures are product-validation data, not actual historical NSE observations.
 
-`live` is fail-closed. Phase 1 contains the complete provider contract and capability model but no unlicensed feed. Starting live ingestion without an enabled authorized adapter raises a configuration error and never falls back to fixtures.
+`live` is fail-closed. Twelve Data and Upstox REST adapters are available for authorized XAU/USD and configured NSE feeds. See [activation and limitations](phase-11-live-data.md). Starting live ingestion without an enabled authorized adapter raises a configuration error and never falls back to fixtures.
 
 ## Provider contract
 

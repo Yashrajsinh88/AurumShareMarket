@@ -17,7 +17,7 @@ from app.models.market_data import Candle, Quote
 from app.observability.metrics import MetricsRegistry
 from app.providers.base import MarketDataProvider
 from app.providers.resilient import ResilientMarketDataProvider
-from app.schemas.common import Timeframe
+from app.schemas.common import DataMode, Timeframe
 from app.schemas.market_data import NormalizedCandle, NormalizedQuote
 from app.services.gold import GoldIntelligenceService
 from app.services.health import record_source_health
@@ -39,6 +39,7 @@ class MarketStreamService:
         quality_engine: DataQualityEngine,
         hub: WebSocketHub,
         max_candle_limit: int,
+        live_history_bootstrap_limit: int = 240,
         structure_service: StructureService | None = None,
         gold_service: GoldIntelligenceService | None = None,
         india_service: IndiaIntelligenceService | None = None,
@@ -46,13 +47,16 @@ class MarketStreamService:
         metrics: MetricsRegistry | None = None,
         reconnect_initial_seconds: float = 1.0,
         reconnect_max_seconds: float = 30.0,
+        quote_stale_after_seconds: int = 15,
     ) -> None:
+        self._quote_stale_after_seconds = quote_stale_after_seconds
         self.provider = provider
         self._session_factory = session_factory
         self._redis = redis
         self._quality = quality_engine
         self._hub = hub
         self._max_candle_limit = max_candle_limit
+        self._live_history_bootstrap_limit = live_history_bootstrap_limit
         self._structure = structure_service
         self._gold = gold_service
         self._india = india_service
@@ -69,10 +73,24 @@ class MarketStreamService:
 
     async def initialize(self) -> None:
         async with self._session_factory() as session:
+            target = self._target_data_mode
+            for model in (Candle, Quote):
+                foreign = await session.scalar(
+                    select(model.id).where(model.data_mode != target).limit(1)
+                )
+                if foreign is not None:
+                    raise RuntimeError(
+                        "Data mode isolation: use a separate database for live and demo operation"
+                    )
             await seed_instrument_registry(session)
             instruments = list((await session.scalars(select(Instrument))).all())
-            self._instrument_ids = {instrument.symbol: instrument.id for instrument in instruments}
+            self._instrument_ids = {
+                instrument.symbol: instrument.id
+                for instrument in instruments
+                if self.provider.supports(instrument.symbol)
+            }
             await self._seed_demo_history(session)
+            await self._seed_live_history(session)
             await self.provider.resume_from(await self._latest_candle_cursors(session))
             await record_source_health(
                 session,
@@ -100,7 +118,10 @@ class MarketStreamService:
             await session.execute(
                 select(Instrument.symbol, func.max(Candle.timestamp))
                 .join(Candle, Candle.instrument_id == Instrument.id)
-                .where(Candle.timeframe == Timeframe.M5.value)
+                .where(
+                    Candle.timeframe == Timeframe.M5.value,
+                    Candle.data_mode == self._target_data_mode,
+                )
                 .group_by(Instrument.symbol)
             )
         ).all()
@@ -136,6 +157,37 @@ class MarketStreamService:
                     )
                     if comparable_timestamp not in existing_timestamps:
                         session.add(self._candle_model(instrument_id, candle))
+            await session.commit()
+
+    async def _seed_live_history(self, session: AsyncSession) -> None:
+        """Hydrate validated live history before structure engines are initialized.
+
+        A fresh live deployment must not derive levels from prior demo rows or wait for days of
+        stream updates. Provider responses remain the source of truth; unavailable history is
+        left unavailable rather than padded with replay candles.
+        """
+        if self.provider.descriptor.is_demo:
+            return
+        for symbol, instrument_id in self._instrument_ids.items():
+            for timeframe in Timeframe:
+                existing_count = int(
+                    await session.scalar(
+                        select(func.count(Candle.id)).where(
+                            Candle.instrument_id == instrument_id,
+                            Candle.timeframe == timeframe.value,
+                            Candle.data_mode == DataMode.LIVE.value,
+                        )
+                    )
+                    or 0
+                )
+                if existing_count >= self._live_history_bootstrap_limit:
+                    continue
+                candles = await self.provider.get_candles(
+                    symbol, timeframe, self._live_history_bootstrap_limit
+                )
+                for candle in candles:
+                    self._quality.validate_candle(candle)
+                    await self._upsert_candle(session, instrument_id, candle)
             await session.commit()
 
     def start(self) -> None:
@@ -192,8 +244,24 @@ class MarketStreamService:
                 await asyncio.sleep(delay)
 
     async def ingest_observation(self, quote: NormalizedQuote, candle: NormalizedCandle) -> None:
+        is_new_quote = True
         try:
-            validated_quote = await self._quality.validate_quote(quote)
+            if (
+                quote.instrument != candle.instrument
+                or quote.data_mode.value != self._target_data_mode
+                or candle.data_mode.value != self._target_data_mode
+            ):
+                raise DataQualityError(
+                    "SOURCE_MISMATCH",
+                    "Observation does not match the configured instrument or data mode",
+                )
+            try:
+                validated_quote = await self._quality.validate_quote(quote)
+            except DataQualityError as exc:
+                if exc.code != "DUPLICATE_TICK" or quote.data_mode is not DataMode.LIVE:
+                    raise
+                is_new_quote = False
+                validated_quote = self._age_quote(quote, self._quote_stale_after_seconds)
             validated_candle = self._quality.validate_candle(candle)
         except DataQualityError as exc:
             await self._record_failure(f"{exc.code}: {exc}")
@@ -201,8 +269,9 @@ class MarketStreamService:
 
         instrument_id = self._instrument_ids[validated_quote.instrument]
         async with self._session_factory() as session:
-            session.add(self._quote_model(instrument_id, validated_quote))
-            await self._upsert_candle(session, instrument_id, validated_candle)
+            if is_new_quote:
+                session.add(self._quote_model(instrument_id, validated_quote))
+            is_new_candle = await self._upsert_candle(session, instrument_id, validated_candle)
             if self._should_write_health():
                 await record_source_health(
                     session,
@@ -219,6 +288,16 @@ class MarketStreamService:
                 )
                 self._last_health_write = datetime.now(UTC)
             await session.commit()
+
+        if not is_new_candle:
+            self._current_quotes[validated_quote.instrument] = validated_quote
+            await self._cache_quote(validated_quote)
+            await self._publish(
+                "quote.update",
+                validated_quote.instrument,
+                validated_quote.model_dump(mode="json"),
+            )
+            return
 
         structure_updates: list[tuple[str, dict[str, object]]] = []
         if self._structure is not None and self._structure.supports(
@@ -374,17 +453,28 @@ class MarketStreamService:
             },
         )
 
+    @staticmethod
+    def _age_quote(quote: NormalizedQuote, threshold_seconds: int = 15) -> NormalizedQuote:
+        if quote.data_mode is DataMode.LIVE:
+            freshness = DataQualityEngine.classify_freshness(
+                quote.data_mode, quote.source_timestamp, threshold_seconds
+            )
+            return quote.model_copy(update={"freshness": freshness})
+        return quote
+
     async def current_quote(self, symbol: str) -> NormalizedQuote:
         normalized = symbol.strip().upper()
+        if not self.provider.supports(normalized):
+            raise RuntimeError("Market feed is not configured for this instrument")
         if normalized not in self._instrument_ids:
             raise KeyError(normalized)
         cached = self._current_quotes.get(normalized)
         if cached is not None:
-            return cached
+            return self._age_quote(cached, self._quote_stale_after_seconds)
         redis_value = await self._read_cached_quote(normalized)
         if redis_value is not None:
             self._current_quotes[normalized] = redis_value
-            return redis_value
+            return self._age_quote(redis_value, self._quote_stale_after_seconds)
         quote = await self.provider.get_quote(normalized)
         self._current_quotes[normalized] = quote
         return quote
@@ -393,6 +483,8 @@ class MarketStreamService:
         self, symbol: str, timeframe: Timeframe, limit: int
     ) -> list[NormalizedCandle]:
         normalized = symbol.strip().upper()
+        if not self.provider.supports(normalized):
+            raise RuntimeError("Market feed is not configured for this instrument")
         instrument_id = self._instrument_ids.get(normalized)
         if instrument_id is None:
             raise KeyError(normalized)
@@ -400,18 +492,22 @@ class MarketStreamService:
         async with self._session_factory() as session:
             statement = (
                 select(Candle)
-                .where(Candle.instrument_id == instrument_id, Candle.timeframe == timeframe.value)
+                .where(
+                    Candle.instrument_id == instrument_id,
+                    Candle.timeframe == timeframe.value,
+                    Candle.data_mode == self._target_data_mode,
+                )
                 .order_by(Candle.timestamp.desc())
                 .limit(bounded_limit)
             )
             records = list((await session.scalars(statement)).all())
-        if not records:
+        if len(records) < bounded_limit:
             return await self.provider.get_candles(normalized, timeframe, bounded_limit)
         return [self._normalized_candle(normalized, record) for record in reversed(records)]
 
     async def _upsert_candle(
         self, session: AsyncSession, instrument_id: UUID, candle: NormalizedCandle
-    ) -> None:
+    ) -> bool:
         statement = select(Candle).where(
             Candle.instrument_id == instrument_id,
             Candle.timeframe == candle.timeframe.value,
@@ -421,7 +517,15 @@ class MarketStreamService:
         existing = await session.scalar(statement)
         if existing is None:
             session.add(self._candle_model(instrument_id, candle))
-            return
+            return True
+        if candle.data_mode is DataMode.LIVE:
+            # Confirmed history must not silently diverge from already-derived structure.
+            fields = ("open", "high", "low", "close", "volume")
+            if any(getattr(existing, field) != getattr(candle, field) for field in fields):
+                raise DataQualityError(
+                    "CANDLE_REVISION",
+                    "Provider revised a confirmed candle; reconciliation required",
+                )
         existing.high = max(existing.high, candle.high)
         existing.low = min(existing.low, candle.low)
         existing.close = candle.close
@@ -430,6 +534,7 @@ class MarketStreamService:
         existing.latency_ms = candle.latency_ms
         existing.freshness = candle.freshness.value
         existing.quality = candle.quality.value
+        return False
 
     async def _cache_quote(self, quote: NormalizedQuote) -> None:
         if self._redis is None:
@@ -446,7 +551,10 @@ class MarketStreamService:
             return None
         try:
             value = await self._redis.get(f"market:quote:{symbol}")
-            return NormalizedQuote.model_validate_json(value) if value else None
+            quote = NormalizedQuote.model_validate_json(value) if value else None
+            if quote is None or quote.data_mode.value != self._target_data_mode:
+                return None
+            return quote
         except Exception:
             await logger.awarning("redis_quote_cache_read_failed")
             return None
@@ -475,6 +583,10 @@ class MarketStreamService:
             "failover_count": 0,
             "providers": [{"name": self.provider.descriptor.name, "circuit": "CLOSED"}],
         }
+
+    @property
+    def _target_data_mode(self) -> str:
+        return DataMode.DEMO.value if self.provider.descriptor.is_demo else DataMode.LIVE.value
 
     @staticmethod
     def _quote_model(instrument_id: UUID, quote: NormalizedQuote) -> Quote:

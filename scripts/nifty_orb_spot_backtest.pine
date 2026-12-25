@@ -1,0 +1,170 @@
+//@version=6
+indicator("Aurum NIFTY ORB — spot backtest (research)", overlay = true, max_labels_count = 500)
+plot(close, title = "NIFTY reference (hidden)", display = display.none)
+
+// Custom historical spot backtest. It does not use TradingView Strategy Tester:
+// that emulator cannot reject an order after inspecting the next bar's opening gap.
+// No option premiums, bid/ask spreads, brokerage or option P&L are estimated.
+string TZ = "Asia/Kolkata"
+int startYear = input.int(2020, "Start year", minval = 2000)
+int endYear = input.int(2026, "End year", minval = 2000)
+
+if not (timeframe.isminutes and timeframe.multiplier == 5)
+    runtime.error("Use a 5-minute NIFTY spot chart with standard candles.")
+
+bool inSession = not na(time(timeframe.period, "0915-1530:23456", TZ))
+int localDay = year(time, TZ) * 10000 + month(time, TZ) * 100 + dayofmonth(time, TZ)
+int localMinutes = hour(time, TZ) * 60 + minute(time, TZ)
+float atr14 = ta.sma(ta.tr(true), 14)
+bool inDateRange = year(time, TZ) >= startYear and year(time, TZ) <= endYear
+
+var int lastDay = na
+var int barOfDay = na
+var bool contiguous = false
+var bool acceptedToday = false
+var float openingHigh = na
+var float openingLow = na
+var int pendingDir = 0
+var float pendingStop = na
+var float pendingAtr = na
+var int activeDir = 0
+var float entry = na
+var float stopLevel = na
+var float targetLevel = na
+var float risk = na
+var int trades = 0
+var int wins = 0
+var int rejected = 0
+var int incomplete = 0
+var float totalR = 0.0
+var float peakR = 0.0
+var float maxDrawdownR = 0.0
+var int lossRun = 0
+var int longestLossRun = 0
+
+bool ceMark = false
+bool peMark = false
+bool exitMark = false
+bool rejectMark = false
+
+if inSession and barstate.isconfirmed
+    bool newDay = na(lastDay) or localDay != lastDay
+    if newDay
+        if activeDir != 0
+            incomplete += 1
+        lastDay := localDay
+        barOfDay := 0
+        contiguous := localMinutes == 9 * 60 + 15
+        acceptedToday := false
+        openingHigh := na
+        openingLow := na
+        pendingDir := 0
+        activeDir := 0
+        entry := na
+        stopLevel := na
+        targetLevel := na
+        risk := na
+    else
+        barOfDay += 1
+        contiguous := contiguous and time - time[1] == 5 * 60 * 1000
+
+    if not contiguous and activeDir != 0
+        incomplete += 1
+        activeDir := 0
+
+    if contiguous
+        if barOfDay < 6
+            openingHigh := na(openingHigh) ? high : math.max(openingHigh, high)
+            openingLow := na(openingLow) ? low : math.min(openingLow, low)
+
+        bool enteredThisBar = false
+        if pendingDir != 0
+            float proposedRisk = pendingDir * (open - pendingStop)
+            bool validOpen = proposedRisk > 0 and proposedRisk >= 0.2 * pendingAtr and proposedRisk <= 2.0 * pendingAtr
+            if validOpen
+                activeDir := pendingDir
+                entry := open
+                stopLevel := pendingStop
+                targetLevel := entry + activeDir * 1.5 * proposedRisk
+                risk := proposedRisk
+                acceptedToday := true
+                enteredThisBar := true
+                ceMark := activeDir == 1
+                peMark := activeDir == -1
+            else
+                rejected += 1
+                rejectMark := true
+            pendingDir := 0
+
+        if activeDir != 0
+            bool stopHit = activeDir == 1 ? low <= stopLevel : high >= stopLevel
+            // Backend ignores a target inside the partial option-entry candle.
+            // With spot-only data, this uses the whole entry bar conservatively.
+            bool targetHit = not enteredThisBar and (activeDir == 1 ? high >= targetLevel : low <= targetLevel)
+            bool sessionEnd = localMinutes >= 15 * 60 + 25
+            float rawExit = na
+            string exitWhy = ""
+            if stopHit
+                bool beyondStop = activeDir == 1 ? open <= stopLevel : open >= stopLevel
+                rawExit := beyondStop ? open : stopLevel
+                exitWhy := beyondStop ? "Gap stop" : "Stop"
+            else if targetHit
+                rawExit := targetLevel
+                exitWhy := "Target"
+            else if sessionEnd
+                rawExit := close
+                exitWhy := "Session close"
+            if not na(rawExit)
+                float resultR = activeDir * (rawExit - entry) / risk
+                trades += 1
+                wins += resultR > 0 ? 1 : 0
+                totalR += resultR
+                peakR := math.max(peakR, totalR)
+                maxDrawdownR := math.max(maxDrawdownR, peakR - totalR)
+                lossRun := resultR < 0 ? lossRun + 1 : 0
+                longestLossRun := math.max(longestLossRun, lossRun)
+                exitMark := true
+                label.new(bar_index, activeDir == 1 ? low : high,
+                     exitWhy + "  " + str.tostring(resultR, "#.##") + "R",
+                     style = activeDir == 1 ? label.style_label_up : label.style_label_down,
+                     color = resultR >= 0 ? color.green : color.red,
+                     textcolor = color.white, size = size.tiny)
+                activeDir := 0
+
+        // One accepted trade per session. Rejected next-open gaps may be retried
+        // on later completed crossing candles, matching the backend search.
+        if inDateRange and not acceptedToday and activeDir == 0 and pendingDir == 0 and
+             barOfDay >= 14 and localMinutes <= 14 * 60 and not na(atr14)
+            bool crossedUp = close > openingHigh and close[1] <= openingHigh
+            bool crossedDown = close < openingLow and close[1] >= openingLow
+            if crossedUp or crossedDown
+                pendingDir := crossedUp ? 1 : -1
+                pendingStop := close - pendingDir * atr14
+                pendingAtr := atr14
+
+plot(inSession and contiguous ? openingHigh : na, "Opening high", color = color.green, style = plot.style_linebr)
+plot(inSession and contiguous ? openingLow : na, "Opening low", color = color.red, style = plot.style_linebr)
+plot(activeDir != 0 ? stopLevel : na, "Spot stop", color = color.orange, linewidth = 2, style = plot.style_linebr)
+plot(activeDir != 0 ? targetLevel : na, "Spot target", color = color.aqua, linewidth = 2, style = plot.style_linebr)
+plotshape(ceMark, "CE spot entry", shape.labelup, location.belowbar, color.green, text = "CE", textcolor = color.white, size = size.tiny)
+plotshape(peMark, "PE spot entry", shape.labeldown, location.abovebar, color.red, text = "PE", textcolor = color.white, size = size.tiny)
+plotshape(rejectMark, "Gap rejected", shape.xcross, location.abovebar, color.gray, size = size.tiny)
+
+var table summary = table.new(position.top_right, 2, 8, border_width = 1)
+if barstate.islast
+    table.cell(summary, 0, 0, "SPOT RESEARCH", bgcolor = color.new(color.blue, 65), text_color = color.white)
+    table.cell(summary, 1, 0, "Gross only", bgcolor = color.new(color.blue, 65), text_color = color.white)
+    table.cell(summary, 0, 1, "Closed trades")
+    table.cell(summary, 1, 1, str.tostring(trades))
+    table.cell(summary, 0, 2, "Win rate")
+    table.cell(summary, 1, 2, trades > 0 ? str.tostring(100.0 * wins / trades, "#.##") + "%" : "—")
+    table.cell(summary, 0, 3, "Average gross R")
+    table.cell(summary, 1, 3, trades > 0 ? str.tostring(totalR / trades, "#.##") : "—")
+    table.cell(summary, 0, 4, "Total gross R")
+    table.cell(summary, 1, 4, str.tostring(totalR, "#.##"))
+    table.cell(summary, 0, 5, "Max closed R drawdown")
+    table.cell(summary, 1, 5, str.tostring(maxDrawdownR, "#.##"))
+    table.cell(summary, 0, 6, "Rejected opens / loss run")
+    table.cell(summary, 1, 6, str.tostring(rejected) + " / " + str.tostring(longestLossRun))
+    table.cell(summary, 0, 7, "Incomplete data trades")
+    table.cell(summary, 1, 7, str.tostring(incomplete))

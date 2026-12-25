@@ -1,0 +1,64 @@
+//@version=6
+strategy("Aurum NIFTY ORB - Intraday Tester", overlay=true, initial_capital=100000, currency=currency.INR, pyramiding=0, default_qty_type=strategy.fixed, default_qty_value=1, commission_type=strategy.commission.cash_per_order, commission_value=20, process_orders_on_close=false)
+
+// Spot simulation. Entries fill at the next available open.
+if timeframe.in_seconds() != 300 or not chart.is_standard
+    runtime.error("Use standard 5-minute candles on NSE:NIFTY.")
+
+int minuteIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
+bool regular = minuteIST >= 555 and minuteIST < 930
+int cutoff = timestamp("Asia/Kolkata", year(time, "Asia/Kolkata"), month(time, "Asia/Kolkata"), dayofmonth(time, "Asia/Kolkata"), 15, 25)
+bool squareOff = time_close >= cutoff or session.islastbar_regular
+var int tradeCutoff = na
+bool justClosed = strategy.closedtrades > nz(strategy.closedtrades[1])
+// A missing session tail can prevent Pine from executing the square-off.
+// Reject that backtest even if the emulator already filled a bracket on the next bar.
+if not na(tradeCutoff) and time >= tradeCutoff
+    bool lateClose = false
+    if justClosed
+        lateClose := strategy.closedtrades.exit_time(strategy.closedtrades - 1) > tradeCutoff
+    if lateClose or strategy.position_size != 0
+        runtime.error("Missing intraday exit bar. This backtest cannot certify a same-session exit. Check chart history.")
+var float rangeHi = na
+var float rangeLo = na
+var bool used = false
+var bool complete = false
+var int bars = 0
+float atr = ta.sma(ta.tr(true), 14)
+
+if timeframe.change("D") or minuteIST == 555 or barstate.isfirst
+    rangeHi := na
+    rangeLo := na
+    used := false
+    bars := 0
+    complete := minuteIST == 555
+
+if regular and barstate.isconfirmed
+    if minuteIST != 555 and time - time[1] != 300000
+        complete := false
+    bars += 1
+    if minuteIST < 585
+        rangeHi := na(rangeHi) ? high : math.max(rangeHi, high)
+        rangeLo := na(rangeLo) ? low : math.min(rangeLo, low)
+
+    if complete and bars >= 15 and minuteIST <= 840 and not squareOff and not used and strategy.position_size == 0 and atr > 0
+        bool up = close > rangeHi and close[1] <= rangeHi
+        bool down = close < rangeLo and close[1] >= rangeLo
+        if up or down
+            used := true
+            tradeCutoff := cutoff
+            // The opening gap is unknown when these emulator orders are submitted.
+            // Use breakout close as the reference for both bracket levels.
+            if up
+                strategy.entry("Up", strategy.long)
+                strategy.exit("Up exit", "Up", stop=close-atr, limit=close+1.5*atr)
+            else
+                strategy.entry("Down", strategy.short)
+                strategy.exit("Down exit", "Down", stop=close+atr, limit=close-1.5*atr)
+
+if barstate.isconfirmed and squareOff
+    strategy.cancel_all()
+    strategy.close_all(comment="Intraday square-off", immediately=true)
+
+plot(regular and complete and bars >= 6 ? rangeHi : na, "Opening high", color.green, style=plot.style_linebr)
+plot(regular and complete and bars >= 6 ? rangeLo : na, "Opening low", color.red, style=plot.style_linebr)

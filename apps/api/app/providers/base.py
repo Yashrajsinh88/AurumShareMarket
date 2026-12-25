@@ -32,6 +32,9 @@ type ProviderResult = list[dict[str, object]] | UnavailableCapability
 class MarketDataProvider(ABC):
     descriptor: ProviderDescriptor
 
+    def supports(self, symbol: str) -> bool:
+        return True
+
     @abstractmethod
     async def get_quote(self, symbol: str) -> NormalizedQuote:
         raise NotImplementedError

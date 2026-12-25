@@ -55,7 +55,9 @@ class GoldIntelligenceService:
         session_factory: async_sessionmaker[AsyncSession],
         structure_service: StructureService,
         event_mode_lead_minutes: int = 60,
+        enabled: bool = True,
     ) -> None:
+        self._enabled = enabled
         self._session_factory = session_factory
         self._structure = structure_service
         self._context = GoldContextService(session_factory)
@@ -67,6 +69,8 @@ class GoldIntelligenceService:
         self._events_loaded_at: datetime | None = None
 
     async def initialize(self) -> None:
+        if not self._enabled:
+            return
         async with self._session_factory() as session:
             instrument = await session.scalar(
                 select(Instrument).where(Instrument.symbol == "XAUUSD")
@@ -76,8 +80,9 @@ class GoldIntelligenceService:
             self._instrument_id = instrument.id
         try:
             as_of = self._structure.snapshot("XAUUSD", Timeframe.M5).as_of
-        except KeyError as exc:
-            raise RuntimeError("XAUUSD structure must initialize before Gold intelligence") from exc
+        except KeyError:
+            await logger.ainfo("gold_intelligence_unavailable", reason="No Gold candle history")
+            return
         await self._calculate_and_persist(as_of)
         await logger.ainfo(
             "gold_intelligence_initialized",
@@ -108,6 +113,10 @@ class GoldIntelligenceService:
             ("gold.session.update", state.sessions.model_dump(mode="json")),
             ("gold.event_mode.update", state.event_mode.model_dump(mode="json")),
         ]
+
+    @property
+    def initialized(self) -> bool:
+        return self._state is not None
 
     def state(self) -> GoldMarketState:
         if self._state is None:

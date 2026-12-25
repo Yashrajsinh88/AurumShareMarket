@@ -21,6 +21,7 @@ import {
 } from "@/components/why-moved-panels";
 import { useMarketStream, type ConnectionState } from "@/hooks/use-market-stream";
 import { apiRequest } from "@/lib/api";
+import { useMarketMode } from "@/hooks/use-market-mode";
 import { formatTimestamp } from "@/lib/format";
 
 const WINDOWS: Array<{ value: AttributionWindow; label: string }> = [
@@ -43,7 +44,9 @@ function moveText(value: string): string {
 }
 
 export function WhyMovedDashboard() {
-  const [symbol, setSymbol] = useState("XAUUSD");
+  const { mode } = useMarketMode();
+  const [selectedSymbol, setSymbol] = useState<string | null>(null);
+  const symbol = selectedSymbol ?? (mode === "demo" ? "XAUUSD" : "NIFTY");
   const [window, setWindow] = useState<AttributionWindow>("1h");
   const queryClient = useQueryClient();
   const catalogQuery = useQuery({

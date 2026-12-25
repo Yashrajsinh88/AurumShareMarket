@@ -25,6 +25,7 @@ def _service(request: Request) -> MarketStreamService:
 
 @router.get("/markets")
 async def markets(
+    request: Request,
     settings: Settings = Depends(get_settings),
     _user: User = Depends(get_current_user),
 ) -> dict[str, object]:
@@ -32,6 +33,13 @@ async def markets(
     return {
         "product": brand.model_dump(),
         "data_mode": settings.data_mode,
+        "available_symbols": sorted(_service(request).symbols),
+        "unavailable_symbols": sorted(settings.live_disabled_symbols)
+        + (
+            ["XAUUSD"]
+            if settings.data_mode == "live" and settings.live_provider_name == "upstox"
+            else []
+        ),
         "markets": [
             {"id": "GOLD", "primary_instrument": "XAUUSD", "phase": 3},
             {"id": "INDIA", "primary_instruments": ["NIFTY", "BANKNIFTY"], "phase": 4},
@@ -41,11 +49,16 @@ async def markets(
 
 @router.get("/instruments", response_model=list[InstrumentRead])
 async def instruments(
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
     _user: User = Depends(get_current_user),
 ) -> list[InstrumentRead]:
     records = await list_instruments(session)
-    return [InstrumentRead.model_validate(record) for record in records]
+    return [
+        InstrumentRead.model_validate(record)
+        for record in records
+        if _service(request).provider.supports(record.symbol)
+    ]
 
 
 @router.get("/quotes/{symbol}", response_model=NormalizedQuote)
@@ -63,6 +76,11 @@ async def quote(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="instrument not found"
         ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data temporarily unavailable",
+        ) from exc
 
 
 @router.get("/candles/{symbol}", response_model=list[NormalizedCandle])
@@ -78,6 +96,11 @@ async def candles(
     except KeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="instrument not found"
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data temporarily unavailable",
         ) from exc
 
 
@@ -102,5 +125,10 @@ async def unavailable_flow_capability(
     except KeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="instrument not found"
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data temporarily unavailable",
         ) from exc
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="capability not found")

@@ -1,0 +1,16 @@
+# NIFTY research workspace
+
+## Operator flow
+
+1. Open `/nifty`. Read the quote label, provider timestamp, candle coverage, and pipeline status before inspecting chart levels. The page starts with structure detail visible. An old quote remains labeled **LAST RECORDED** and current analysis is paused.
+2. Inspect actual Upstox NIFTY candles, choose a supported timeframe, and switch confirmed structure and calendar overlays on as needed. The spot chart does not claim option execution levels.
+3. Open **Strategies**. Each runnable strategy offers 5m, 15m, 30m, and 1D. Intraday ORB uses the first 30 minutes of the selected native Upstox bars; 1D is explicitly named **daily prior-session range breakout**, since a daily bar cannot define a 30-minute opening range. The live option paper recorder still uses the original 5m ORB. Sweep/reclaim uses the previous complete session on intraday frames and the previous daily bar on 1D. The 15-/30-minute variants use ATR5; 5m/1D use ATR14. **NIFTY daily trend breakout** uses a daily close above the previous 20-session high with SMA20 above SMA50, then executes at the next session's open on the selected timeframe, with a 2 ATR14 stop, 3 ATR14 target, and maximum 10-session hold. The spot backtest accepts up to 180 calendar days through yesterday IST. It returns per-trade and cumulative R, drawdown, profit factor, streak, exit counts, and a downloadable trade CSV.
+4. Review **NIFTY ORB paper research**. The manual replay uses an explicit date, option units, and round-trip rupee costs. **Paper trade review** shows only the latest persisted result per session; transition history remains separately available. Net P&L includes closed sessions with recorded bid and ask only.
+
+## Data and calculation boundaries
+
+- Historical runs fetch authorized Upstox NIFTY spot candles in vendor-sized windows with at most three simultaneous requests. Any failed window fails the run; incomplete intraday sessions are skipped and counted. The 30-minute test uses the partial 15:15–15:30 candle for exits and complete-session coverage, but never for a new signal.
+- Swing testing includes 140 calendar days of daily warmup before the selected start. It takes at most one position at a time and excludes positions unresolved at the range end. Intraday swing modes require complete selected-timeframe candles for every held session. A bar that crosses both stop and target is charged the stop. An overnight gap beyond the stop exits at the observed open. Exact next-session open entry and the entered index-point friction are model assumptions, not executable fill evidence.
+- Profit factor is positive R divided by absolute negative R. It is unavailable when there are no losses. Max drawdown uses the cumulative net R series starting at zero. The longest loss run counts strictly negative trades.
+- Spot backtests do not estimate option prices, market impact, taxes, or live trading returns. Paper option fills are simulated from recorded asks and bids; exchange quote timestamps remain unverified. Saturday and other closed sessions cannot create new option snapshots.
+- The API review query selects one latest saved journal state per session before counting trades, preventing transition updates from being counted as separate trades.

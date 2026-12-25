@@ -226,8 +226,7 @@ class IndiaIntelligenceService:
         events = await self._context.corporate_events(normalized_as_of)
         fii_dii = self._context.institutional_flow(normalized_as_of)
         limitations = [
-            "The bundled NSE universe is deterministic historical demo coverage, not the "
-            "full NIFTY 50.",
+            "The observed NSE universe is a limited watchlist, not the full NIFTY 50.",
         ]
         for reason in (
             universe.reason,

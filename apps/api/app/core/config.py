@@ -33,6 +33,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
 
     environment: Literal["development", "test", "production"] = "development"
@@ -67,6 +68,21 @@ class Settings(BaseSettings):
 
     live_provider_enabled: bool = False
     live_provider_name: str | None = None
+    live_poll_interval_seconds: float = Field(default=120, ge=60, le=600)
+    live_history_bootstrap_limit: int = Field(default=240, ge=100, le=1000)
+    twelve_data_api_key: SecretStr | None = None
+    twelve_data_timeout_seconds: float = Field(default=15, ge=1, le=60)
+    upstox_access_token: SecretStr | None = None
+    upstox_symbol_map: dict[str, str] = Field(default_factory=dict)
+    live_disabled_symbols: set[str] = Field(default_factory=set)
+    upstox_timeout_seconds: float = Field(default=15, ge=1, le=60)
+    option_capture_enabled: bool = False
+    option_capture_interval_seconds: int = Field(default=60, ge=30, le=300)
+    option_capture_strikes_each_side: int = Field(default=15, ge=1, le=50)
+    orb_paper_units: int = Field(default=1, ge=1, le=10000)
+    orb_paper_round_trip_cost: Decimal = Field(
+        default=Decimal("40"), ge=0, le=100000, decimal_places=2
+    )
     provider_failure_threshold: int = Field(default=3, ge=1, le=20)
     provider_recovery_seconds: float = Field(default=30.0, ge=1, le=600)
     stream_reconnect_initial_seconds: float = Field(default=1.0, ge=0.1, le=30)
@@ -141,6 +157,12 @@ class Settings(BaseSettings):
     readiness_cache_seconds: float = Field(default=1.0, ge=0.1, le=10)
     audit_log_page_limit: int = Field(default=100, ge=10, le=500)
 
+    alerts_enabled: bool = True
+    alert_retention_days: int = Field(default=30, ge=1, le=365)
+    alert_page_limit: int = Field(default=100, ge=10, le=500)
+    alerts_setup_invalidation: bool = True
+    alert_setup_ready_quality: int = Field(default=80, ge=1, le=100)
+
     @field_validator("cors_origins", "allowed_hosts")
     @classmethod
     def ensure_non_empty_list(cls, value: list[str]) -> list[str]:
@@ -161,6 +183,21 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LIVE_PROVIDER_ENABLED=true requires LIVE_PROVIDER_NAME for an authorized adapter"
             )
+        if self.data_mode == "live":
+            if self.live_provider_name not in {"upstox", "twelve_upstox"}:
+                raise ValueError("LIVE_PROVIDER_NAME must be upstox or twelve_upstox")
+            credentials = [("UPSTOX_ACCESS_TOKEN", self.upstox_access_token)]
+            if self.live_provider_name == "twelve_upstox":
+                credentials.append(("TWELVE_DATA_API_KEY", self.twelve_data_api_key))
+            for name, value in credentials:
+                if value is None or not value.get_secret_value().strip():
+                    raise ValueError(f"{name} is required for live data")
+            if not self.upstox_symbol_map:
+                raise ValueError("UPSTOX_SYMBOL_MAP is required for live data")
+        if self.option_capture_enabled and (
+            self.data_mode != "live" or self.live_provider_name not in {"upstox", "twelve_upstox"}
+        ):
+            raise ValueError("OPTION_CAPTURE_ENABLED requires Upstox live data")
         if self.news_provider_enabled and not self.news_provider_name:
             raise ValueError(
                 "NEWS_PROVIDER_ENABLED=true requires NEWS_PROVIDER_NAME for an authorized adapter"

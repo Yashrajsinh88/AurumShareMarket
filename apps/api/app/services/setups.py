@@ -47,8 +47,10 @@ from app.engines.setups.version import SETUP_SCANNER_ENGINE_VERSION
 from app.models.instrument import Instrument
 from app.models.market_data import Candle
 from app.models.setup import SetupCandidateRecord, SetupSnapshotRecord
+from app.schemas.alerts import AlertEvent, AlertSeverity, AlertSourceType
 from app.schemas.common import DataQuality, Timeframe
 from app.schemas.market_data import NormalizedCandle
+from app.services.alerts import AlertCenterService
 from app.services.gold import GoldIntelligenceService
 from app.services.india import IndiaIntelligenceService
 from app.services.news import NewsIntelligenceService
@@ -138,6 +140,9 @@ class SetupScannerService:
         *,
         action_labels_enabled: bool = False,
         hub: WebSocketHub | None = None,
+        alert_center: AlertCenterService | None = None,
+        alert_setup_ready_quality: int = 80,
+        alerts_setup_invalidation: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._structure = structure_service
@@ -147,6 +152,9 @@ class SetupScannerService:
         self._profiles = profiles
         self._action_labels_enabled = action_labels_enabled
         self._hub = hub
+        self._alert_center = alert_center
+        self._alert_setup_ready_quality = alert_setup_ready_quality
+        self._alerts_setup_invalidation = alerts_setup_invalidation
         self._instrument_ids: dict[str, UUID] = {}
         self._display_names: dict[str, str] = {}
         self._candidates: dict[str, SetupCandidate] = {}
@@ -223,7 +231,7 @@ class SetupScannerService:
     async def scan(self, market: SetupMarket | None = None) -> list[SetupCandidate]:
         async with self._lock:
             assessments: list[SetupAssessmentInput] = []
-            if market in {None, SetupMarket.GOLD}:
+            if market in {None, SetupMarket.GOLD} and self._gold.initialized:
                 assessments.append(await self._gold_assessment())
             if market in {None, SetupMarket.INDIA}:
                 assessments.extend(await self._india_assessments())
@@ -246,14 +254,99 @@ class SetupScannerService:
                 for index, item in enumerate(sorted(combined.values(), key=self._rank_key), start=1)
             ]
             ranked_by_symbol = {item.symbol: item for item in ranked}
-            changed = [
-                ranked_by_symbol[symbol]
-                for symbol in updated
-                if self._changed(self._candidates.get(symbol), ranked_by_symbol[symbol])
-            ]
+            changed: list[SetupCandidate] = []
+            for symbol in updated:
+                current = ranked_by_symbol[symbol]
+                previous = self._candidates.get(symbol)
+                if not self._changed(previous, current):
+                    continue
+                changed.append(current)
+            events = await self._persist([ranked_by_symbol[symbol] for symbol in updated])
             self._candidates = ranked_by_symbol
-            await self._persist([ranked_by_symbol[symbol] for symbol in updated])
+            if self._alert_center is not None:
+                await self._alert_center.publish_events(events)
             return changed
+
+    async def _stage_setup_alerts(
+        self,
+        session: AsyncSession,
+        previous: SetupCandidate | None,
+        current: SetupCandidate,
+    ) -> list[AlertEvent]:
+        """Emit operator alerts for meaningful setup status transitions."""
+        if self._alert_center is None or (
+            previous is not None and previous.status is current.status
+        ):
+            return []
+        if current.status is SetupStatus.READY:
+            severity = (
+                AlertSeverity.HIGH
+                if current.setup_quality >= self._alert_setup_ready_quality
+                else AlertSeverity.MEDIUM
+            )
+            event, created = await self._alert_center.stage_alert(
+                session,
+                AlertSourceType.SETUP,
+                reference_id=UUID(current.id),
+                alert_type="SETUP_READY",
+                severity=severity,
+                instrument=current.symbol,
+                title=f"{current.display_name} setup is ready",
+                message=(
+                    f"{current.setup_type.value} setup for {current.symbol} reached READY "
+                    f"with quality {current.setup_quality}. This is not a trade signal."
+                ),
+                payload={
+                    "candidate_id": current.id,
+                    "freshness": current.freshness.value,
+                    "quality": current.quality.value,
+                    "market": current.market.value,
+                    "setup_type": current.setup_type.value,
+                    "direction": current.direction.value,
+                    "setup_quality": current.setup_quality,
+                    "evidence_completeness": current.evidence_completeness,
+                    "rank": current.rank,
+                    "expires_at": current.expires_at.isoformat(),
+                    "engine_version": current.engine_version,
+                },
+                triggered_at=current.as_of,
+                occurrence=_utc(current.as_of).isoformat(),
+            )
+            return [event] if created else []
+        elif (
+            previous is not None
+            and current.status is SetupStatus.INVALIDATED
+            and self._alerts_setup_invalidation
+        ):
+            event, created = await self._alert_center.stage_alert(
+                session,
+                AlertSourceType.SETUP,
+                reference_id=UUID(current.id),
+                alert_type="SETUP_INVALIDATED",
+                severity=AlertSeverity.MEDIUM,
+                instrument=current.symbol,
+                title=f"{current.display_name} setup invalidated",
+                message=(
+                    f"{current.setup_type.value} setup for {current.symbol} was invalidated"
+                    + (f": {current.terminal_reason}" if current.terminal_reason else "")
+                    + "."
+                ),
+                payload={
+                    "candidate_id": current.id,
+                    "freshness": current.freshness.value,
+                    "quality": current.quality.value,
+                    "market": current.market.value,
+                    "setup_type": current.setup_type.value,
+                    "direction": current.direction.value,
+                    "terminal_reason": current.terminal_reason,
+                    "engine_version": current.engine_version,
+                },
+                triggered_at=current.as_of,
+                occurrence=_utc(current.as_of).isoformat(),
+            )
+            return [event] if created else []
+
+        return []
 
     def feed(
         self,
@@ -658,7 +751,8 @@ class SetupScannerService:
             result[symbol] = values[-1] / average if average > 0 else None
         return result
 
-    async def _persist(self, candidates: list[SetupCandidate]) -> None:
+    async def _persist(self, candidates: list[SetupCandidate]) -> list[AlertEvent]:
+        events: list[AlertEvent] = []
         async with self._session_factory() as session:
             bind = session.get_bind()
             if bind.dialect.name == "postgresql":
@@ -676,6 +770,13 @@ class SetupScannerService:
                         SetupCandidateRecord.engine_version == SETUP_SCANNER_ENGINE_VERSION,
                     )
                 )
+                previous = (
+                    SetupCandidate.model_validate(record.current_snapshot) if record else None
+                )
+                if previous is not None and previous.as_of > candidate.as_of:
+                    continue
+                if record is not None and str(record.id) != candidate.id:
+                    candidate = candidate.model_copy(update={"id": str(record.id)})
                 payload = candidate.model_dump(mode="json")
                 if record is None:
                     record = SetupCandidateRecord(
@@ -729,7 +830,9 @@ class SetupScannerService:
                             snapshot=payload,
                         )
                     )
+                events.extend(await self._stage_setup_alerts(session, previous, candidate))
             await session.commit()
+        return events
 
     @staticmethod
     def _rank_key(candidate: SetupCandidate) -> tuple[int, int, int, str]:

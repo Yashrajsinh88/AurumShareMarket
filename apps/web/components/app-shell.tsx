@@ -3,20 +3,26 @@
 import type { User } from "@aurum/shared-types";
 import { StatusBadge } from "@aurum/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Bell, BrainCircuit, ChartCandlestick, Coins, Database, Flag, LayoutDashboard, LogOut, Newspaper, Radar, Search, Shield, Waypoints } from "lucide-react";
+import { Activity, Bell, BrainCircuit, Coins, Database, Flag, LayoutDashboard, LogOut, Newspaper, Radar, Shield, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useMarketMode } from "@/hooks/use-market-mode";
 import { apiRequest } from "@/lib/api";
 import product from "@/lib/product";
 
-const navigation = [
-  { href: "/", label: "Command center", icon: LayoutDashboard },
-  { href: "/gold", label: "Gold intelligence", icon: Coins },
+const primaryNavigation = [
+  { href: "/", label: "Market overview", icon: LayoutDashboard },
+  { href: "/nifty", label: "NIFTY workspace", icon: Activity },
   { href: "/india", label: "India intelligence", icon: Flag },
-  { href: "/news", label: "News intelligence", icon: Newspaper },
   { href: "/scanner", label: "Setup scanner", icon: Radar },
+  { href: "/strategies", label: "Strategies", icon: Waypoints },
+  { href: "/alerts", label: "Alert center", icon: Bell },
+] as const;
+const moreNavigation = [
+  { href: "/gold", label: "Gold intelligence", icon: Coins },
+  { href: "/news", label: "News intelligence", icon: Newspaper },
   { href: "/why-moved", label: "Why market moved", icon: Waypoints },
   { href: "/ai", label: "Ask Market AI", icon: BrainCircuit },
   { href: "/system/data-health", label: "Data health", icon: Database },
@@ -39,6 +45,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
   const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { mode, label: modeLabel } = useMarketMode();
 
   async function logout() {
     await apiRequest<{ message: string }>("/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -54,16 +61,22 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
           <span className="brand-mark">A</span>
           <div><strong>{product.shortName}</strong><span>INTELLIGENCE</span></div>
         </div>
-        <div className="sidebar__environment"><span>V9 / PHASE 9</span><StatusBadge tone="warning">DEMO DATA</StatusBadge></div>
+        <div className="sidebar__environment"><span>AURUM / MARKETS</span><StatusBadge tone="warning">{modeLabel}</StatusBadge></div>
         <nav aria-label="Primary navigation">
           <span className="nav-section">WORKSPACE</span>
-          {navigation.map((item) => {
+          {primaryNavigation.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return <Link className={active ? "nav-item nav-item--active" : "nav-item"} href={item.href} key={item.href}><Icon size={17} />{item.label}</Link>;
           })}
-          <span className="nav-section nav-section--spaced">MARKETS</span>
-          <div className="nav-context"><ChartCandlestick size={17} /><span>Gold + India<small>Dedicated intelligence workspaces</small></span></div>
+          <details className="nav-more" open={moreNavigation.some((item) => item.href === pathname)}>
+            <summary>More tools</summary>
+            {moreNavigation.filter((item) => mode !== "live" || item.href !== "/gold").map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.href;
+              return <Link className={active ? "nav-item nav-item--active" : "nav-item"} href={item.href} key={item.href}><Icon size={17} />{item.label}</Link>;
+            })}
+          </details>
         </nav>
         <div className="sidebar__footer">
           <div className="user-chip"><span>{user.email.slice(0, 1).toUpperCase()}</span><div><strong>{user.email}</strong><small>{user.role}</small></div></div>
@@ -72,19 +85,15 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
       </aside>
       <div className="workspace-main">
         <header className="topbar">
-          <div className="market-flags">
-            <span><i className="dot dot--gold" /> GOLD REPLAY</span>
-            <span><i className="dot dot--muted" /> NSE REPLAY</span>
-          </div>
+          <div className="market-flags"><span><i className="dot dot--muted" /> AURUM · {mode === "demo" ? "DEMO REPLAY" : "INDIAN MARKETS"}</span></div>
           <div className="topbar__actions">
-            <div className="search-placeholder"><Search size={15} /><span>Search instruments</span><kbd>⌘ K</kbd></div>
-            <StatusBadge tone="warning">HISTORICAL</StatusBadge>
+            <Link className="topbar__data-link" href="/system/data-health">Check data status</Link>
             <Clock />
-            <button aria-label="Notifications" className="icon-button"><Bell size={17} /></button>
+            <Link aria-label="Notifications" className="icon-button" href="/alerts"><Bell size={17} /></Link>
           </div>
         </header>
         <main className="content">{children}</main>
-        <footer className="data-rail"><span><Shield size={14} /> Demo observations cannot be promoted to LIVE</span><span><Activity size={14} /> Deterministic ingestion active</span></footer>
+        <footer className="data-rail"><span><Shield size={14} /> {mode === "demo" ? "Demo observations cannot be promoted to LIVE" : "Source timestamps and freshness accompany market observations"}</span><span><Activity size={14} /> Deterministic analysis</span></footer>
       </div>
     </div>
   );

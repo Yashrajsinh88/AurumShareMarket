@@ -3,8 +3,11 @@ from __future__ import annotations
 from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user
+from app.core.config import Settings, get_settings
+from app.db.session import get_db_session
 from app.engines.setups.schemas import (
     SetupCandidate,
     SetupDirection,
@@ -15,9 +18,20 @@ from app.engines.setups.schemas import (
     SetupStatus,
 )
 from app.models.user import User
+from app.schemas.common import DataMode
+from app.services.opportunity_board import OpportunityBoard, build_opportunity_board
 from app.services.setups import SetupScannerService
 
 router = APIRouter(prefix="/setups", tags=["setup scanner"])
+
+
+@router.get("/opportunities", response_model=OpportunityBoard)
+async def opportunities(
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+    _user: User = Depends(get_current_user),
+) -> OpportunityBoard:
+    return await build_opportunity_board(session, DataMode(settings.data_mode))
 
 
 def _service(request: Request) -> SetupScannerService:

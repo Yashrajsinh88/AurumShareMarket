@@ -1,8 +1,8 @@
 "use client";
 
-import type { IndiaMarketState, MarketEvent } from "@aurum/shared-types";
+import type { IndiaMarketState, MarketEvent, MarketStructureSnapshot } from "@aurum/shared-types";
 import { Panel, StatusBadge } from "@aurum/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, DatabaseZap, Radio, ShieldCheck } from "lucide-react";
 import { useCallback } from "react";
 
@@ -15,6 +15,7 @@ import {
   indiaAvailabilityTone,
 } from "@/components/india-panels";
 import { useMarketStream, type ConnectionState } from "@/hooks/use-market-stream";
+import { useMarketMode } from "@/hooks/use-market-mode";
 import { apiRequest } from "@/lib/api";
 import { formatTimestamp } from "@/lib/format";
 
@@ -26,6 +27,7 @@ function connectionTone(state: ConnectionState): "positive" | "warning" | "dange
 
 export function IndiaDashboard() {
   const queryClient = useQueryClient();
+  const { label: modeLabel } = useMarketMode();
   const indiaQuery = useQuery({
     queryKey: ["india", "state"],
     queryFn: () => apiRequest<IndiaMarketState>("/india/state"),
@@ -36,6 +38,13 @@ export function IndiaDashboard() {
     }
   }, [queryClient]);
   const connection = useMarketStream(["NIFTY", "BANKNIFTY"], handleEvent);
+  const structureQueries = useQueries({
+    queries: ["NIFTY", "BANKNIFTY"].map((symbol) => ({
+      queryKey: ["structure", symbol, "5m"],
+      queryFn: () => apiRequest<MarketStructureSnapshot>(`/structure/${symbol}?timeframe=5m`),
+      refetchInterval: 60_000,
+    })),
+  });
   const state = indiaQuery.data;
 
   return (
@@ -48,7 +57,7 @@ export function IndiaDashboard() {
         </div>
         <div className="page-header__status">
           <StatusBadge tone="info">ENGINE V{state?.engine_version ?? "4.0.0"}</StatusBadge>
-          <StatusBadge tone="warning">HISTORICAL REPLAY</StatusBadge>
+          <StatusBadge tone="warning">{modeLabel}</StatusBadge>
           <StatusBadge tone={connectionTone(connection)}>{connection.toUpperCase()}</StatusBadge>
         </div>
       </header>
@@ -68,8 +77,8 @@ export function IndiaDashboard() {
       <section className="india-index-grid">
         {state ? (
           <>
-            <IndiaIndexCard index={state.indices.nifty} />
-            <IndiaIndexCard index={state.indices.banknifty} />
+            <IndiaIndexCard index={state.indices.nifty} structure={structureQueries[0].data} />
+            <IndiaIndexCard index={state.indices.banknifty} structure={structureQueries[1].data} />
           </>
         ) : <div className="india-index-loading">LOADING VALIDATED INDEX STATE...</div>}
       </section>
@@ -86,12 +95,12 @@ export function IndiaDashboard() {
         <div className="boundary-panel__icon"><ShieldCheck size={18} /></div>
         <div>
           <span className="eyebrow">PROVENANCE & SCOPE BOUNDARY</span>
-          <h3>Observed demo coverage is not the full NIFTY 50</h3>
-          <p>{state?.limitations.join(" ") ?? "The bundled India universe is deterministic historical demo coverage. Official announcements and FII/DII flow remain unavailable until authorized sources are configured."}</p>
+          <h3>Observed coverage is not the full NIFTY 50</h3>
+          <p>{state?.limitations.join(" ") ?? "The India universe is a limited watchlist. Official announcements and FII/DII flow remain unavailable until authorized sources are configured."}</p>
         </div>
         <div className="india-boundary__status">
           <StatusBadge tone={state ? indiaAvailabilityTone(state.universe.availability) : "muted"}>{state?.universe.availability ?? "UNAVAILABLE"}</StatusBadge>
-          <span><DatabaseZap size={14} /> DEMO_REPLAY</span>
+          <span><DatabaseZap size={14} /> {state?.freshness ?? "UNAVAILABLE"}</span>
           <span><Radio size={14} /> {connection.toUpperCase()}</span>
         </div>
       </Panel>

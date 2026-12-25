@@ -3,6 +3,7 @@
 !.env.example
 !.env.production.example
 node_modules/
+package-lock.json
 .next/
 dist/
 coverage/
@@ -32,3 +33,6 @@ infra/certs/*
 playwright-report/
 test-results/
 .DS_Store
+
+backups/
+research-data/

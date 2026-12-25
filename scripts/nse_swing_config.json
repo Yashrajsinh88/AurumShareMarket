@@ -1,0 +1,12 @@
+{
+  "capital": "10000",
+  "risk_amount": "100",
+  "costs": {
+    "brokerage_buy": "23.60",
+    "brokerage_sell": "23.60",
+    "buy_tax_bps": "11.87406",
+    "sell_tax_bps": "10.37406",
+    "dp_sell": "23.60",
+    "slippage_bps": "5"
+  }
+}

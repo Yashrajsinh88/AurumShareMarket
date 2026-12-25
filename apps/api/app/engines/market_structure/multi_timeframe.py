@@ -4,7 +4,15 @@ from app.engines.market_structure.schemas import MarketStructureSnapshot, MultiT
 from app.engines.market_structure.version import MARKET_STRUCTURE_ENGINE_VERSION
 from app.schemas.common import DataQuality, Freshness, Timeframe
 
-ORDER = [Timeframe.W1, Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15, Timeframe.M5]
+ORDER = [
+    Timeframe.W1,
+    Timeframe.D1,
+    Timeframe.H4,
+    Timeframe.H1,
+    Timeframe.M30,
+    Timeframe.M15,
+    Timeframe.M5,
+]
 
 
 def _dominant(states: list[str]) -> str:

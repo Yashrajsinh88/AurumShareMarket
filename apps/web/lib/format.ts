@@ -16,9 +16,10 @@ export function formatTimestamp(
 ): string {
   if (!value) return "No update received";
   return new Intl.DateTimeFormat("en-IN", {
-    ...(options.timeOnly ? {} : { day: "2-digit" as const, month: "short" as const }),
+    ...(options.timeOnly ? {} : { day: "2-digit" as const, month: "short" as const, year: "numeric" as const }),
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Kolkata",
     ...(options.timeOnly ? {} : { second: "2-digit" as const, timeZoneName: "short" as const }),
   }).format(new Date(value));
 }

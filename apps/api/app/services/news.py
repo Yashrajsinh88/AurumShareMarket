@@ -49,7 +49,9 @@ from app.models.news import (
     NewsEntityRecord,
 )
 from app.providers.news import NewsProvider
+from app.schemas.alerts import AlertEvent, AlertSeverity, AlertSourceType
 from app.schemas.common import DataQuality, Freshness, Timeframe
+from app.services.alerts import AlertCenterService
 from app.services.health import record_source_health
 from app.websocket.hub import WebSocketHub
 
@@ -81,10 +83,12 @@ class NewsIntelligenceService:
         alert_importance_threshold: int = 75,
         reaction_window_minutes: int = 60,
         reaction_threshold_percent: Decimal | float = Decimal("0.35"),
+        alert_center: AlertCenterService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._provider = provider
         self._hub = hub
+        self._alert_center = alert_center
         self._alert_threshold = alert_importance_threshold
         self._reaction_window = reaction_window_minutes
         self._reaction_threshold = Decimal(str(reaction_threshold_percent))
@@ -262,10 +266,34 @@ class NewsIntelligenceService:
             )
             alert_records = self._build_alerts(record, links, classification.importance)
             session.add_all(alert_records)
-            await session.commit()
+            await session.flush()
             article_id = str(record.id)
             alert_ids = [str(item.id) for item in alert_records]
+            center_events: list[AlertEvent] = []
+            if self._alert_center is not None:
+                for item in alert_records:
+                    event, created = await self._alert_center.stage_alert(
+                        session,
+                        AlertSourceType.NEWS,
+                        reference_id=item.article_id,
+                        alert_type=item.alert_type,
+                        severity=AlertSeverity(item.severity),
+                        instrument=item.instrument,
+                        title=item.title,
+                        message=item.message,
+                        payload={
+                            **item.payload,
+                            "freshness": article.freshness.value,
+                            "quality": article.quality.value,
+                        },
+                        triggered_at=item.triggered_at,
+                    )
+                    if created:
+                        center_events.append(event)
+            await session.commit()
 
+        if self._alert_center is not None:
+            await self._alert_center.publish_events(center_events)
         if self._hub is not None:
             affected_assets = [
                 item.value for item in links if item.link_type is NewsLinkType.INSTRUMENT

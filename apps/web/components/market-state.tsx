@@ -37,34 +37,38 @@ export function MarketStatePanel({
   snapshot,
   quote,
   currency,
+  historical = false,
 }: {
   snapshot: MarketStructureSnapshot | undefined;
   quote: NormalizedQuote | undefined;
   currency: string;
+  historical?: boolean;
 }) {
   const nearest = useMemo(
-    () => nearestLevels(snapshot?.liquidity_levels ?? [], Number(quote?.value ?? 0)),
-    [quote?.value, snapshot?.liquidity_levels],
+    () => quote ? nearestLevels(snapshot?.liquidity_levels ?? [], Number(quote.value)) : null,
+    [quote, snapshot?.liquidity_levels],
   );
   if (!snapshot?.available) {
     return (
       <Panel className="market-state-panel">
         <div className="panel-heading panel-heading--compact"><div><span className="eyebrow">MARKET STATE</span><h2>Structure data temporarily unavailable</h2></div><Layers3 size={18} /></div>
-        <p className="structure-unavailable">Quotes and validated candles remain available. No structure state has been substituted.</p>
+        <p className="structure-unavailable">A validated structure snapshot is unavailable for this chart.</p>
       </Panel>
     );
   }
   return (
     <Panel className="market-state-panel">
-      <div className="panel-heading panel-heading--compact"><div><span className="eyebrow">MARKET STATE</span><h2>Deterministic structure</h2></div><Layers3 size={18} /></div>
+      <div className="panel-heading panel-heading--compact"><div><span className="eyebrow">{historical ? "HISTORICAL STRUCTURE" : "MARKET STATE"}</span><h2>{historical ? formatTimestamp(snapshot.as_of) : "Deterministic structure"}</h2></div><Layers3 size={18} /></div>
       <div className="metric-stack market-state-metrics">
         <Metric label="External structure" value={readable(snapshot.external_structure)} detail={`${snapshot.timeframe} · Engine ${snapshot.engine_version}`} />
         <Metric label="Internal structure" value={readable(snapshot.internal_structure)} />
         <Metric label="Regime" value={readable(snapshot.regime)} />
         <Metric label="Last BOS" value={snapshot.last_bos ? `${readable(snapshot.last_bos.event_type)} · ${snapshot.last_bos.timeframe}` : "NONE"} />
         <Metric label="Last CHOCH" value={snapshot.last_choch ? `${readable(snapshot.last_choch.event_type)} · ${snapshot.last_choch.timeframe}` : "NONE"} />
-        <Metric label="Nearest liquidity ↑" value={nearest.above?.source_type ?? "NONE"} detail={nearest.above ? formatPrice(nearest.above.reference_price, currency) : undefined} />
-        <Metric label="Nearest liquidity ↓" value={nearest.below?.source_type ?? "NONE"} detail={nearest.below ? formatPrice(nearest.below.reference_price, currency) : undefined} />
+        {nearest ? <>
+          <Metric label="Nearest liquidity ↑" value={nearest.above?.source_type ?? "NONE"} detail={nearest.above ? formatPrice(nearest.above.reference_price, currency) : undefined} />
+          <Metric label="Nearest liquidity ↓" value={nearest.below?.source_type ?? "NONE"} detail={nearest.below ? formatPrice(nearest.below.reference_price, currency) : undefined} />
+        </> : null}
         <Metric label="Recent event" value={readable(snapshot.liquidity_events.at(-1)?.event_type ?? snapshot.breakout_events.at(-1)?.state)} />
         <Metric label="Data quality" value={snapshot.data_quality} detail={`${snapshot.freshness} · ${quote?.source ?? "provider unavailable"}`} />
       </div>

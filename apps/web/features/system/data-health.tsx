@@ -26,7 +26,7 @@ export function DataHealth() {
     <div>
       <header className="page-header">
         <div><span className="eyebrow">SYSTEM / DATA HEALTH</span><h1>Provider observability</h1><p>Freshness, latency, failures, and capability status from the backend source of truth.</p></div>
-        <div className="page-header__status"><StatusBadge tone="warning">{query.data?.data_mode === "demo" ? "DEMO DATA" : "LIVE MODE"}</StatusBadge><StatusBadge tone={query.isError ? "danger" : "info"}>{query.isFetching ? "REFRESHING" : query.data?.status ?? "UNAVAILABLE"}</StatusBadge></div>
+        <div className="page-header__status"><StatusBadge tone="warning">{query.data?.data_mode === "demo" ? "DEMO DATA" : query.data?.data_mode === "live" ? "LIVE SOURCE" : "MODE UNAVAILABLE"}</StatusBadge><StatusBadge tone={query.isError ? "danger" : "info"}>{query.isFetching ? "REFRESHING" : query.data?.status ?? "UNAVAILABLE"}</StatusBadge></div>
       </header>
       <section className="health-kpis">
         <Panel><Network size={18} /><span>WebSocket clients</span><strong>{query.data?.websocket_connections ?? "—"}</strong></Panel>

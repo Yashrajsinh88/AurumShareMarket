@@ -1,3 +1,4 @@
+from app.models.alerts import AlertEventRecord
 from app.models.audit import AuditLog
 from app.models.gold import (
     AIAnalysisRecord,
@@ -19,6 +20,7 @@ from app.models.india import (
 from app.models.instrument import Instrument, InstrumentMetadata
 from app.models.market_data import Candle, Quote
 from app.models.news import AlertRecord, NewsArticleRecord, NewsAssetLinkRecord, NewsEntityRecord
+from app.models.options import OptionChainCapture, OptionQuoteSnapshot, OrbPaperLog
 from app.models.setup import SetupCandidateRecord, SetupSnapshotRecord
 from app.models.structure import (
     BreakoutEventRecord,
@@ -36,6 +38,7 @@ from app.models.why_moved import WhyMovedSnapshotRecord
 __all__ = [
     "AIAnalysisRecord",
     "AIToolCallRecord",
+    "AlertEventRecord",
     "AlertRecord",
     "AuditLog",
     "AuthSession",
@@ -60,6 +63,9 @@ __all__ = [
     "NewsArticleRecord",
     "NewsAssetLinkRecord",
     "NewsEntityRecord",
+    "OptionChainCapture",
+    "OptionQuoteSnapshot",
+    "OrbPaperLog",
     "Quote",
     "RelativeStrengthSnapshotRecord",
     "SectorRotationSnapshotRecord",

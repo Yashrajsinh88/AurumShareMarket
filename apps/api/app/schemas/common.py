@@ -27,6 +27,7 @@ class DataQuality(StrEnum):
 class Timeframe(StrEnum):
     M5 = "5m"
     M15 = "15m"
+    M30 = "30m"
     H1 = "1h"
     H4 = "4h"
     D1 = "1D"
@@ -36,6 +37,7 @@ class Timeframe(StrEnum):
 TIMEFRAME_SECONDS: dict[Timeframe, int] = {
     Timeframe.M5: 300,
     Timeframe.M15: 900,
+    Timeframe.M30: 1800,
     Timeframe.H1: 3600,
     Timeframe.H4: 14400,
     Timeframe.D1: 86400,

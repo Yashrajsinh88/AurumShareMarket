@@ -326,9 +326,13 @@ class WhyMovedService:
         )
         current_volumes = [Decimal(item.volume) for item in records if item.volume is not None]
         prior_volumes = [Decimal(item.volume) for item in prior if item.volume is not None]
+        baseline_volume = mean(prior_volumes) if prior_volumes else Decimal(0)
         volume_ratio = (
-            Decimal(str(mean(current_volumes))) / Decimal(str(mean(prior_volumes)))
-            if current_volumes and len(current_volumes) == len(records) and prior_volumes
+            mean(current_volumes) / baseline_volume
+            if current_volumes
+            and len(current_volumes) == len(records)
+            and len(prior_volumes) == len(prior)
+            and baseline_volume > 0
             else None
         )
         freshness = self._worst_freshness([Freshness(item.freshness) for item in records])
@@ -336,6 +340,8 @@ class WhyMovedService:
         sources = sorted({item.source for item in records})
         actual_start = _utc(records[0].timestamp)
         limitations = []
+        if volume_ratio is None:
+            limitations.append("Volume comparison is unavailable: missing data or a zero baseline.")
         if actual_start > requested_start + timedelta(minutes=5):
             limitations.append(
                 f"The {window.value} request is partially covered; validated candles begin at "

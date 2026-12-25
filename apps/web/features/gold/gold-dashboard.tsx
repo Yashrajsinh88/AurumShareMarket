@@ -29,6 +29,7 @@ import {
   type OverlayState,
 } from "@/components/structure-overlays";
 import { useMarketStream, type ConnectionState } from "@/hooks/use-market-stream";
+import { useMarketMode } from "@/hooks/use-market-mode";
 import { apiRequest } from "@/lib/api";
 import { formatPrice, formatTimestamp } from "@/lib/format";
 
@@ -37,7 +38,7 @@ function isRecord(payload: unknown): payload is Record<string, unknown> {
 }
 
 function isCandle(payload: unknown): payload is NormalizedCandle {
-  return isRecord(payload) && payload.instrument === "XAUUSD" && typeof payload.close === "string";
+  return isRecord(payload) && payload.instrument === "XAUUSD" && payload.timeframe === "5m" && typeof payload.close === "string";
 }
 
 function connectionTone(state: ConnectionState): "positive" | "warning" | "danger" {
@@ -58,6 +59,7 @@ function signed(value: string | null | undefined, suffix = ""): string {
 
 export function GoldDashboard() {
   const queryClient = useQueryClient();
+  const { label: modeLabel } = useMarketMode();
   const [latestCandle, setLatestCandle] = useState<NormalizedCandle | null>(null);
   const [overlays, setOverlays] = useState<OverlayState>(GOLD_OVERLAYS);
   const goldQuery = useQuery({
@@ -112,7 +114,7 @@ export function GoldDashboard() {
         </div>
         <div className="page-header__status">
           <StatusBadge tone="info">ENGINE V{state?.engine_version ?? "3.0.0"}</StatusBadge>
-          <StatusBadge tone="warning">HISTORICAL REPLAY</StatusBadge>
+          <StatusBadge tone="warning">{modeLabel}</StatusBadge>
           <StatusBadge tone={connectionTone(connection)}>{connection.toUpperCase()}</StatusBadge>
         </div>
       </header>
@@ -136,7 +138,7 @@ export function GoldDashboard() {
       <section className="gold-primary-grid">
         <Panel className="chart-panel gold-chart-panel">
           <div className="panel-heading">
-            <div><span className="eyebrow">5 MINUTE GOLD REPLAY</span><h2>XAUUSD · Structural workspace</h2></div>
+            <div><span className="eyebrow">5 MINUTE GOLD CANDLES</span><h2>XAUUSD · Structural workspace</h2></div>
             <div className="chart-legend"><span><i className="legend-up" /> Up</span><span><i className="legend-down" /> Down</span><span><i className="legend-session" /> Session H/L</span></div>
           </div>
           <StructureOverlayToggles onChange={setOverlays} value={overlays} />

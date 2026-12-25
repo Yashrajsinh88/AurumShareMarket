@@ -6,6 +6,7 @@ import type {
   IndiaBreadthState,
   IndiaCapabilityState,
   IndiaIndexState,
+  MarketStructureSnapshot,
   RelativeStrengthLabel,
   RelativeStrengthSnapshot,
   SectorRotationState,
@@ -53,7 +54,13 @@ function metric(value: string | number | null | undefined, suffix = ""): string 
   return `${value}${suffix}`;
 }
 
-export function IndiaIndexCard({ index }: { index: IndiaIndexState }) {
+export function IndiaIndexCard({ index, structure }: { index: IndiaIndexState; structure?: MarketStructureSnapshot }) {
+  const price = Number(index.price);
+  const validLevels = structure?.available && index.available && Number.isFinite(price) && price > 0
+    ? structure.liquidity_levels.filter((level) => ["ACTIVE", "RECLAIM_PENDING"].includes(level.status) && Number.isFinite(Number(level.reference_price)))
+    : [];
+  const above = validLevels.filter((level) => Number(level.reference_price) >= price).sort((a, b) => Number(a.reference_price) - Number(b.reference_price))[0];
+  const below = validLevels.filter((level) => Number(level.reference_price) < price).sort((a, b) => Number(b.reference_price) - Number(a.reference_price))[0];
   const positive = Number(index.change ?? 0) >= 0;
   const Direction = positive ? ArrowUpRight : ArrowDownRight;
   return (
@@ -73,6 +80,10 @@ export function IndiaIndexCard({ index }: { index: IndiaIndexState }) {
           <Direction size={14} />
           {signed(index.change_percent)}
         </span>
+      </div>
+      <div className="india-index-card__levels" aria-label={`${index.display_name} confirmed structural levels`}>
+        <div><span>NEAREST CONFIRMED ABOVE</span><strong>{above ? formatPrice(above.reference_price, "INR") : "UNAVAILABLE"}</strong><small>{above ? `${readable(above.source_type)} · ${above.timeframe}` : "No validated level"}</small></div>
+        <div><span>NEAREST CONFIRMED BELOW</span><strong>{below ? formatPrice(below.reference_price, "INR") : "UNAVAILABLE"}</strong><small>{below ? `${readable(below.source_type)} · ${below.timeframe}` : "No validated level"}</small></div>
       </div>
       <div className="india-index-card__states">
         <div><span>HIGHER TF</span><strong>{readable(index.structure?.higher_timeframe)}</strong></div>

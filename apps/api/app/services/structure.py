@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -231,6 +231,8 @@ class StructureService:
         state = engine.state
         if not state.candles:
             return
+        if session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 2002002})
         snapshot = engine.snapshot()
         existing_swing_ids = set(
             await session.scalars(
@@ -259,7 +261,7 @@ class StructureService:
                     engine_version=swing.engine_version,
                     event_metadata={"atr": str(swing.atr)},
                 )
-                for swing in state.swings
+                for swing in {item.id: item for item in state.swings}.values()
                 if swing.id not in existing_swing_ids
             ]
         )
@@ -289,7 +291,7 @@ class StructureService:
                     engine_version=structure_event.engine_version,
                     event_metadata=structure_event.model_dump(mode="json"),
                 )
-                for structure_event in state.structure_events
+                for structure_event in {item.id: item for item in state.structure_events}.values()
                 if structure_event.id not in existing_structure_ids
             ]
         )
@@ -361,7 +363,7 @@ class StructureService:
                     engine_version=liquidity_event.engine_version,
                     event_metadata=liquidity_event.model_dump(mode="json"),
                 )
-                for liquidity_event in state.liquidity_events
+                for liquidity_event in {item.id: item for item in state.liquidity_events}.values()
                 if liquidity_event.id not in existing_liquidity_event_ids
             ]
         )
@@ -391,7 +393,7 @@ class StructureService:
                     engine_version=breakout_event.engine_version,
                     event_metadata=breakout_event.model_dump(mode="json"),
                 )
-                for breakout_event in state.breakout_events
+                for breakout_event in {item.id: item for item in state.breakout_events}.values()
                 if breakout_event.id not in existing_breakout_ids
             ]
         )

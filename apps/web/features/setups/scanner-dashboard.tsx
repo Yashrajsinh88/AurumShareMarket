@@ -21,6 +21,32 @@ import { formatTimestamp } from "@/lib/format";
 type MarketFilter = "ALL" | SetupMarket;
 type StatusFilter = "ALL" | SetupStatus;
 
+interface StockOpportunity {
+  symbol: string;
+  name: string;
+  price: string;
+  quote_time: string;
+  source: string;
+  status: "CURRENT" | "LAST RECORDED";
+  previous_high: string;
+  previous_low: string;
+  break_state: string;
+  atr14_pct: string | null;
+  ten_session_low: string | null;
+  ten_session_high: string | null;
+  range_samples: number;
+  data_note: string;
+}
+
+interface OpportunityBoard {
+  as_of: string;
+  data_mode: "live" | "demo";
+  coverage: string;
+  news_status: string;
+  stocks: StockOpportunity[];
+  unavailable: string[];
+}
+
 const MARKET_FILTERS: MarketFilter[] = ["ALL", "GOLD", "INDIA"];
 const STATUS_FILTERS: StatusFilter[] = ["ALL", "READY", "FORMING", "WAIT", "INVALIDATED", "EXPIRED"];
 
@@ -31,7 +57,7 @@ function connectionTone(state: ConnectionState): "positive" | "warning" | "dange
 }
 
 export function SetupScannerDashboard() {
-  const [market, setMarket] = useState<MarketFilter>("ALL");
+  const [market, setMarket] = useState<MarketFilter>("INDIA");
   const [status, setStatus] = useState<StatusFilter>("ALL");
   const [minimumQuality, setMinimumQuality] = useState(0);
   const [selectedSymbol, setSelectedSymbol] = useState<string>();
@@ -49,6 +75,11 @@ export function SetupScannerDashboard() {
   const summaryQuery = useQuery({
     queryKey: ["setups", "summary"],
     queryFn: () => apiRequest<SetupScanSummary>("/setups/summary"),
+  });
+  const opportunitiesQuery = useQuery({
+    queryKey: ["setups", "opportunities"],
+    queryFn: () => apiRequest<OpportunityBoard>("/setups/opportunities"),
+    refetchInterval: 60_000,
   });
   const handleEvent = useCallback((event: MarketEvent) => {
     if (event.type === "setup.scan.update") {
@@ -76,8 +107,25 @@ export function SetupScannerDashboard() {
 
       {feedQuery.isError || summaryQuery.isError ? <div className="service-error"><CircleAlert size={20} /><div><strong>Setup scanner temporarily unavailable</strong><span>No candidates or setup quality values have been substituted.</span></div></div> : null}
 
+      <Panel className="opportunity-board">
+        <div className="panel-heading panel-heading--compact"><div><span className="eyebrow">NSE EQUITY / SOURCE BASED</span><h2>Daily stock radar</h2></div><StatusBadge tone={opportunitiesQuery.data?.data_mode === "live" ? "positive" : "warning"}>{opportunitiesQuery.data?.data_mode?.toUpperCase() ?? "LOADING"}</StatusBadge></div>
+        <p>Previous session high/low breaks and volatility, ordered by ATR %. A break is an observation, not an entry signal. Historical 10-session ranges are context, not price predictions.</p>
+        {opportunitiesQuery.isError ? <p>Stock radar unavailable. No prices or levels have been substituted.</p> : null}
+        {opportunitiesQuery.data ? <><p>{opportunitiesQuery.data.coverage} · {opportunitiesQuery.data.news_status}</p>
+          {opportunitiesQuery.data.stocks.length === 0 ? <p>No configured stock has sufficient recorded quote and daily candles yet.</p> : null}
+          <div className="opportunity-grid">{opportunitiesQuery.data.stocks.map((stock) => <article key={stock.symbol} className="opportunity-card">
+            <div className="opportunity-card__top"><div><strong>{stock.symbol}</strong><small>{stock.name}</small></div><StatusBadge tone={stock.status === "CURRENT" ? "positive" : "warning"}>{stock.status}</StatusBadge></div>
+            <strong className="opportunity-card__price">₹{Number(stock.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong>
+            <div className="opportunity-card__metrics"><span>Break: <b>{stock.break_state}</b></span><span>ATR 14: <b>{stock.atr14_pct ?? "—"}%</b></span><span>Prior high: <b>₹{Number(stock.previous_high).toLocaleString("en-IN")}</b></span><span>Prior low: <b>₹{Number(stock.previous_low).toLocaleString("en-IN")}</b></span></div>
+            <p>{stock.ten_session_low && stock.ten_session_high ? `Historical 10-session P10–P90: ₹${Number(stock.ten_session_low).toLocaleString("en-IN")}–₹${Number(stock.ten_session_high).toLocaleString("en-IN")} (${stock.range_samples} overlapping samples)` : "10-session range unavailable: insufficient history."}</p>
+            <small>{stock.source} · {formatTimestamp(stock.quote_time)} · {stock.status === "CURRENT" ? "Recent quote" : "Historical reference only"}</small>
+          </article>)}</div>
+          {opportunitiesQuery.data.unavailable.length > 0 ? <p>{opportunitiesQuery.data.unavailable.length} stocks excluded for missing or invalid source data.</p> : null}
+        </> : null}
+      </Panel>
+
       <Panel className="setup-summary-strip">
-        <div className="setup-summary-strip__identity"><span><Radar size={18} /></span><div><strong>Cross-market setup radar</strong><small>STRUCTURE → CONTEXT → RISK → RANK</small></div></div>
+        <div className="setup-summary-strip__identity"><span><Radar size={18} /></span><div><strong>{market === "INDIA" ? "India setup focus" : "Cross-market setup radar"}</strong><small>STRUCTURE → CONTEXT → RISK → RANK</small></div></div>
         <div><span>SCANNED</span><strong>{summary?.scanned_instruments ?? 0}</strong><small>{summary?.gold_candidates ?? 0} Gold · {summary?.india_candidates ?? 0} India</small></div>
         <div><span>READY</span><strong className="text-positive">{summary?.ready ?? 0}</strong><small>Trigger confirmed</small></div>
         <div><span>FORMING</span><strong>{summary?.forming ?? 0}</strong><small>Threshold met</small></div>
@@ -93,8 +141,11 @@ export function SetupScannerDashboard() {
         <label className="setup-quality-filter"><span>MIN QUALITY <strong>{minimumQuality}</strong></span><input aria-label="Minimum setup quality" max="100" min="0" onChange={(event) => setMinimumQuality(Number(event.target.value))} step="5" type="range" value={minimumQuality} /></label>
       </Panel>
 
-      <SetupScannerTable feed={feed} onSelect={selectCandidate} selected={selected} />
       <SetupCandidateDetail candidate={selected} />
+      <details className="setup-candidate-browser">
+        <summary>Browse {feed?.candidates.length ?? 0} ranked candidates</summary>
+        <SetupScannerTable feed={feed} onSelect={selectCandidate} selected={selected} />
+      </details>
 
       <Panel className="boundary-panel setup-boundary">
         <div className="boundary-panel__icon"><ShieldCheck size={18} /></div>

@@ -56,6 +56,9 @@ class ResilientMarketDataProvider(MarketDataProvider):
         self._failover_count = 0
         self.descriptor: ProviderDescriptor = self._providers[0].descriptor
 
+    def supports(self, symbol: str) -> bool:
+        return any(provider.supports(symbol) for provider in self._providers)
+
     @property
     def state(self) -> dict[str, object]:
         now = time.monotonic()

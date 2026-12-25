@@ -1,0 +1,15 @@
+{
+  "capital": "100000",
+  "risk_amount": "1000",
+  "costs": {
+    "brokerage_buy": "20",
+    "brokerage_sell": "20",
+    "brokerage_rate_bps": "10",
+    "brokerage_min": "5",
+    "brokerage_gst_rate": "0.18",
+    "buy_tax_bps": "11.87406",
+    "sell_tax_bps": "10.37406",
+    "dp_sell": "23.60",
+    "slippage_bps": "5"
+  }
+}

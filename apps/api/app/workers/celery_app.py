@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, time, timedelta
 
 from celery import Celery
 from redis import Redis
@@ -10,11 +11,26 @@ from app.core.config import get_settings
 from app.db.session import SessionFactory, close_database
 from app.engines.setups.profiles import build_profiles
 from app.providers.news import build_news_provider
+from app.providers.upstox import UpstoxMarketDataProvider
+from app.services.alerts import AlertCenterService
 from app.services.gold import GoldIntelligenceService
 from app.services.india import IndiaIntelligenceService
 from app.services.news import NewsIntelligenceService
+from app.services.option_capture import OptionChainRecorder
+from app.services.orb_journal import append_paper_result, load_paper_result
+from app.services.orb_paper import IST
 from app.services.setups import SetupScannerService
 from app.services.structure import StructureService
+from app.services.sweep_paper import (
+    TERMINAL,
+    SweepPaperState,
+    advance,
+    append,
+    expire_overdue,
+    latest,
+    recorded_quotes,
+)
+from app.services.sweep_signal import load_sweep_snapshot
 
 settings = get_settings()
 
@@ -45,6 +61,30 @@ celery_app.conf.update(
             "task": "news.poll_sources",
             "schedule": settings.news_poll_interval_seconds,
         },
+        "prune-dismissed-alerts": {
+            "task": "alerts.prune_dismissed",
+            "schedule": 86400,
+        },
+        **(
+            {
+                "capture-nifty-option-chain": {
+                    "task": "options.capture",
+                    "schedule": settings.option_capture_interval_seconds,
+                },
+                "journal-nifty-sweep": {
+                    "task": "options.sweep_journal",
+                    "schedule": settings.option_capture_interval_seconds,
+                    "options": {"expires": settings.option_capture_interval_seconds},
+                },
+                "journal-nifty-orb": {
+                    "task": "options.orb_journal",
+                    "schedule": settings.option_capture_interval_seconds,
+                    "options": {"expires": settings.option_capture_interval_seconds},
+                },
+            }
+            if settings.option_capture_enabled
+            else {}
+        ),
         "refresh-setup-scanner": {
             "task": "setups.scan",
             "schedule": settings.setup_scan_interval_seconds,
@@ -69,6 +109,7 @@ async def _poll_news_sources() -> dict[str, int | str]:
         alert_importance_threshold=settings.news_alert_importance_threshold,
         reaction_window_minutes=settings.news_reaction_window_minutes,
         reaction_threshold_percent=settings.news_reaction_threshold_percent,
+        alert_center=AlertCenterService(SessionFactory) if settings.alerts_enabled else None,
     )
     await service.initialize()
     results = await service.poll()
@@ -93,8 +134,10 @@ async def _scan_setups() -> dict[str, int | str]:
         SessionFactory,
         structure,
         event_mode_lead_minutes=settings.gold_event_mode_lead_minutes,
+        enabled=settings.data_mode == "demo" or settings.live_provider_name == "twelve_upstox",
     )
     india = IndiaIntelligenceService(SessionFactory, structure)
+    alert_center = AlertCenterService(SessionFactory)
     news = NewsIntelligenceService(
         SessionFactory,
         build_news_provider(
@@ -104,6 +147,7 @@ async def _scan_setups() -> dict[str, int | str]:
         alert_importance_threshold=settings.news_alert_importance_threshold,
         reaction_window_minutes=settings.news_reaction_window_minutes,
         reaction_threshold_percent=settings.news_reaction_threshold_percent,
+        alert_center=alert_center if settings.alerts_enabled else None,
     )
     profiles = build_profiles(
         gold_weights=settings.setup_gold_weights,
@@ -122,6 +166,9 @@ async def _scan_setups() -> dict[str, int | str]:
         news,
         profiles,
         action_labels_enabled=settings.enable_action_labels,
+        alert_center=alert_center if settings.alerts_enabled else None,
+        alert_setup_ready_quality=settings.alert_setup_ready_quality,
+        alerts_setup_invalidation=settings.alerts_setup_invalidation,
     )
     await structure.initialize()
     await gold.initialize()
@@ -151,6 +198,159 @@ def scan_setups() -> dict[str, int | str]:
         return {"status": "skipped", "reason": "scan_already_running"}
     try:
         return _run_async_job(_scan_setups)
+    finally:
+        if lock.owned():
+            lock.release()
+        redis.close()
+
+
+async def _prune_dismissed_alerts() -> dict[str, int | str]:
+    removed = await AlertCenterService(SessionFactory).prune_dismissed(
+        settings.alert_retention_days
+    )
+    return {"status": "ok", "removed": removed}
+
+
+@celery_app.task(name="alerts.prune_dismissed")  # type: ignore[untyped-decorator]
+def prune_dismissed_alerts() -> dict[str, int | str]:
+    return _run_async_job(_prune_dismissed_alerts)
+
+
+async def _capture_nifty_options() -> dict[str, int | str]:
+    token = settings.upstox_access_token
+    if token is None:
+        raise RuntimeError("Upstox token is required for option capture")
+    provider = UpstoxMarketDataProvider(
+        access_token=token.get_secret_value(),
+        symbol_map=settings.upstox_symbol_map,
+        timeout_seconds=settings.upstox_timeout_seconds,
+        quote_stale_after_seconds=settings.quote_stale_after_seconds,
+    )
+    return await OptionChainRecorder(
+        SessionFactory,
+        provider,
+        strikes_each_side=settings.option_capture_strikes_each_side,
+    ).capture()
+
+
+@celery_app.task(name="options.capture")  # type: ignore[untyped-decorator]
+def capture_nifty_options() -> dict[str, int | str]:
+    if not settings.option_capture_enabled:
+        return {"status": "skipped", "reason": "capture_disabled"}
+    redis = Redis.from_url(settings.redis_url)
+    lock = redis.lock(
+        "aurum:options:capture:nifty:v1",
+        timeout=max(60, settings.option_capture_interval_seconds * 2),
+    )
+    acquired = lock.acquire(blocking=False)
+    if not acquired:
+        redis.close()
+        return {"status": "skipped", "reason": "capture_already_running"}
+    try:
+        return _run_async_job(_capture_nifty_options)
+    finally:
+        if lock.owned():
+            lock.release()
+        redis.close()
+
+
+async def _journal_nifty_orb(now: datetime) -> dict[str, str | bool]:
+    async with SessionFactory() as session:
+        result = await load_paper_result(
+            session,
+            now.astimezone(IST).date(),
+            now,
+            units=settings.orb_paper_units,
+            round_trip_cost=settings.orb_paper_round_trip_cost,
+            quote_window=timedelta(seconds=settings.option_capture_interval_seconds * 2),
+        )
+        if result.range_high is None:
+            return {"status": result.status, "saved": False}
+        saved = await append_paper_result(session, result, now)
+        return {"status": result.status, "saved": saved}
+
+
+@celery_app.task(name="options.orb_journal")  # type: ignore[untyped-decorator]
+def journal_nifty_orb() -> dict[str, str | bool]:
+    now = datetime.now(UTC)
+    local = now.astimezone(IST)
+    if (
+        not settings.option_capture_enabled
+        or local.weekday() >= 5
+        or not time(9, 45) <= local.time() < time(16)
+    ):
+        return {"status": "outside_journal_window", "saved": False}
+    redis = Redis.from_url(settings.redis_url)
+    lock = redis.lock("aurum:options:orb-journal:v1", timeout=120)
+    try:
+        if not lock.acquire(blocking=False):
+            return {"status": "already_running", "saved": False}
+        return _run_async_job(lambda: _journal_nifty_orb(now))
+    finally:
+        if lock.owned():
+            lock.release()
+        redis.close()
+
+
+async def _journal_nifty_sweep(now: datetime) -> dict[str, str | bool]:
+    day = now.astimezone(IST).date()
+    async with SessionFactory() as session:
+        await expire_overdue(session, now, day)
+        previous = await latest(session, day)
+        if previous is None:
+            snapshot = await load_sweep_snapshot(session, day, now)
+            if snapshot.signal is None:
+                return {"status": snapshot.status, "saved": False}
+            state = SweepPaperState(snapshot=snapshot, first_seen=now)
+            if snapshot.status != "SIGNAL":
+                state.status, state.reason = "SKIPPED", snapshot.status
+            await append(session, state, now, None)
+            previous = await latest(session, day)
+            assert previous is not None
+        state = SweepPaperState.model_validate(previous.result)
+        if state.status in TERMINAL:
+            return {"status": state.status, "saved": False}
+        token = settings.upstox_access_token
+        if token is None:
+            return {"status": "MISSING_TOKEN", "saved": False}
+        provider = UpstoxMarketDataProvider(
+            access_token=token.get_secret_value(),
+            symbol_map=settings.upstox_symbol_map,
+            timeout_seconds=settings.upstox_timeout_seconds,
+            quote_stale_after_seconds=settings.quote_stale_after_seconds,
+        )
+        contracts = []
+        minutes = []
+        try:
+            if state.contract is None:
+                contracts = await provider.get_option_contracts()
+            if state.entry is not None:
+                minutes = await provider.get_nifty_minutes()
+        except Exception:
+            # Provider exceptions are not logged: they may contain credentials.
+            pass
+        result = advance(state, await recorded_quotes(session, day, now), minutes, contracts, now)
+        saved = await append(session, result, now, previous)
+        return {"status": result.status, "saved": saved}
+
+
+@celery_app.task(name="options.sweep_journal")  # type: ignore[untyped-decorator]
+def journal_nifty_sweep() -> dict[str, str | bool]:
+    now = datetime.now(UTC)
+    local = now.astimezone(IST)
+    if (
+        settings.data_mode != "live"
+        or not settings.option_capture_enabled
+        or local.weekday() >= 5
+        or not time(9, 15) <= local.time() < time(16)
+    ):
+        return {"status": "outside_journal_window", "saved": False}
+    redis = Redis.from_url(settings.redis_url)
+    lock = redis.lock("aurum:options:sweep-journal:v1", timeout=120)
+    try:
+        if not lock.acquire(blocking=False):
+            return {"status": "already_running", "saved": False}
+        return _run_async_job(lambda: _journal_nifty_sweep(now))
     finally:
         if lock.owned():
             lock.release()

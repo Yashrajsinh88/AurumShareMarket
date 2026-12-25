@@ -109,6 +109,16 @@ See [docs/phase-9-production-hardening.md](docs/phase-9-production-hardening.md)
 
 Demo values are historical fixtures. The UI always says `DEMO DATA` / `HISTORICAL`; it never says they are live.
 
+## Phase 10 — alert center
+
+The `/alerts` workspace unifies setup and news events with server-side filters, pagination,
+shared acknowledgement/dismissal, provenance, and automatic refresh. Alert writes commit with
+source records; concurrent retries are deduplicated. Actions require CSRF validation and retain
+actor-attributed audits. Run `alembic upgrade head` for both alert migrations before startup.
+
+See [the Phase 10 contract](docs/phase-10-alert-center.md) for retention, configuration,
+delivery behavior, and remaining deployment checks.
+
 ## Installation with Docker
 
 Prerequisites: Docker Engine with Docker Compose v2.
@@ -224,4 +234,8 @@ Read [docs/architecture.md](docs/architecture.md) for the runtime topology, trus
 
 ## Genuine current boundary
 
-This repository implements Phase 9 production controls while preserving the historical-demo Gold, India, news, scanner, attribution, and AI workspaces. It does not execute trades, estimate success probability, use an LLM to infer market facts, claim correlation proves causality, or fabricate missing capabilities. No authorized AI, news, Gold flow, macro, economic-calendar, corporate-filings, FII/DII, or live market adapter is bundled, so those inputs remain explicitly `UNAVAILABLE`. Without an AI provider, `/ai` returns audited deterministic synthesis and labels it accordingly. Live-provider activation, brokerage execution, outcome backtesting, multi-region orchestration, and exchange-scale capacity validation remain external integrations.
+This repository implements Phase 9 production controls while preserving the historical-demo Gold, India, news, scanner, attribution, and AI workspaces. It does not execute trades, estimate success probability, use an LLM to infer market facts, claim correlation proves causality, or fabricate missing capabilities. No authorized AI, news, Gold flow, macro, economic-calendar, corporate-filings, FII/DII, adapter is bundled, so those inputs remain explicitly `UNAVAILABLE`. Without an AI provider, `/ai` returns audited deterministic synthesis and labels it accordingly. Credentialed live-provider acceptance, brokerage execution, outcome backtesting, multi-region orchestration, and exchange-scale capacity validation remain external integrations.
+
+## Live market data integration
+
+Twelve Data (XAU/USD) and Upstox (NSE) adapters are implemented, with validated bootstrap history, source timestamps, stale-data handling and isolated demo/live databases. The current local stack stays in demo mode until authorized credentials are configured. See [Phase 11 activation and limitations](docs/phase-11-live-data.md).

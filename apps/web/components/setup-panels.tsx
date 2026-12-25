@@ -146,6 +146,14 @@ export function SetupCandidateDetail({ candidate }: { candidate: SetupCandidate 
         </div>
         <div><StatusBadge tone={setupStatusTone(candidate.status)}>{candidate.status}</StatusBadge><StatusBadge tone={setupDirectionTone(candidate.direction)}>{candidate.direction}</StatusBadge></div>
       </header>
+      <section aria-label="Confirmed price levels" className="setup-levels">
+        <div><span>CURRENT OBSERVED PRICE</span><strong>{formatPrice(candidate.price, candidate.market === "INDIA" ? "INR" : "USD")}</strong><small>{candidate.freshness} · {formatTimestamp(candidate.as_of)}</small></div>
+        {(["UPSIDE", "DOWNSIDE"] as const).map((side) => {
+          const level = candidate.reference_levels.find((item) => item.role === side);
+          return <div key={side}><span>CONFIRMED {side} LEVEL</span><strong>{level ? formatPrice(level.value, candidate.market === "INDIA" ? "INR" : "USD") : "UNAVAILABLE"}</strong><small>{level ? `${label(level.label)} · ${level.timeframe}` : "No validated structural level"}</small></div>;
+        })}
+      </section>
+      <p className="setup-level-guidance">{candidate.status === "READY" ? "Trigger confirmed. Review the exact condition and invalidation below before acting." : "No entry is confirmed. Wait for the stated condition; these are structural reference levels, not automatic orders."}</p>
       <div className="setup-detail-kpis">
         <div><span>SETUP QUALITY</span><strong>{candidate.setup_quality}<small>/100</small></strong></div>
         <div><span>EVIDENCE COMPLETE</span><strong>{candidate.evidence_completeness}<small>%</small></strong></div>

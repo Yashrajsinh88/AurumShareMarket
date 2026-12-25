@@ -1,0 +1,93 @@
+//@version=6
+indicator("Aurum NIFTY ORB — spot signals (research)", overlay = true, max_labels_count = 500)
+
+// Mirrors the backend's NIFTY spot signal and level rules. It cannot replay
+// Upstox option bid/ask snapshots, option fills, or brokerage.
+string TZ = "Asia/Kolkata"
+bool fiveMinute = timeframe.isminutes and timeframe.multiplier == 5
+if not fiveMinute
+    runtime.error("Use this indicator on a 5-minute NIFTY spot chart.")
+
+bool inSession = not na(time(timeframe.period, "0915-1530:23456", TZ))
+int localDay = year(time, TZ) * 10000 + month(time, TZ) * 100 + dayofmonth(time, TZ)
+bool firstBar = inSession and (na(localDay[1]) or localDay != localDay[1] or not inSession[1])
+int localMinutes = hour(time, TZ) * 60 + minute(time, TZ)
+float atr14 = ta.sma(ta.tr(true), 14)
+
+var int sessionIndex = na
+var bool contiguous = false
+var bool acceptedToday = false
+var float rangeHigh = na
+var float rangeLow = na
+var int pendingDirection = 0
+var float pendingStop = na
+var float pendingAtr = na
+var float activeStop = na
+var float activeTarget = na
+var float entryOpen = na
+
+bool ceEntry = false
+bool peEntry = false
+bool rejectedGap = false
+
+if firstBar
+    sessionIndex := 0
+    contiguous := localMinutes == 9 * 60 + 15
+    acceptedToday := false
+    rangeHigh := na
+    rangeLow := na
+    pendingDirection := 0
+    pendingStop := na
+    pendingAtr := na
+    activeStop := na
+    activeTarget := na
+    entryOpen := na
+else if inSession
+    sessionIndex += 1
+    contiguous := contiguous and time - time[1] == 5 * 60 * 1000
+
+if inSession and contiguous and barstate.isconfirmed
+    // Bars indexed 0..5 are the six completed candles from 09:15 to 09:45.
+    if sessionIndex < 6
+        rangeHigh := na(rangeHigh) ? high : math.max(rangeHigh, high)
+        rangeLow := na(rangeLow) ? low : math.min(rangeLow, low)
+
+    // A signal on the prior candle is checked against THIS candle's raw open.
+    // The backend waits for the next 5-minute candle and applies this same filter.
+    if pendingDirection != 0
+        float risk = pendingDirection * (open - pendingStop)
+        bool valid = risk > 0 and risk >= 0.2 * pendingAtr and risk <= 2.0 * pendingAtr
+        if valid
+            entryOpen := open
+            activeStop := pendingStop
+            activeTarget := open + pendingDirection * 1.5 * risk
+            acceptedToday := true
+            ceEntry := pendingDirection == 1
+            peEntry := pendingDirection == -1
+        else
+            rejectedGap := true
+        pendingDirection := 0
+
+    // ATR14: arithmetic mean of 14 true ranges, using today's bars 1..14
+    // at the first eligible signal bar (index 14).
+    bool eligible = sessionIndex >= 14 and localMinutes <= 14 * 60
+    if eligible and not acceptedToday and pendingDirection == 0 and not na(atr14)
+        bool ceCross = close > rangeHigh and close[1] <= rangeHigh
+        bool peCross = close < rangeLow and close[1] >= rangeLow
+        if ceCross or peCross
+            pendingDirection := ceCross ? 1 : -1
+            pendingStop := close - pendingDirection * atr14
+            pendingAtr := atr14
+
+plot(inSession and contiguous ? rangeHigh : na, "09:15–09:45 high", color = color.new(color.green, 0), style = plot.style_linebr)
+plot(inSession and contiguous ? rangeLow : na, "09:15–09:45 low", color = color.new(color.red, 0), style = plot.style_linebr)
+plot(inSession ? activeStop : na, "Spot stop", color = color.orange, style = plot.style_linebr, linewidth = 2)
+plot(inSession ? activeTarget : na, "Spot target (1.5R)", color = color.aqua, style = plot.style_linebr, linewidth = 2)
+plot(inSession ? entryOpen : na, "Next-candle raw open", color = color.gray, style = plot.style_linebr)
+
+plotshape(ceEntry, title = "CE paper signal", style = shape.labelup, location = location.belowbar, color = color.green, text = "CE\nspot", textcolor = color.white, size = size.tiny)
+plotshape(peEntry, title = "PE paper signal", style = shape.labeldown, location = location.abovebar, color = color.red, text = "PE\nspot", textcolor = color.white, size = size.tiny)
+plotshape(rejectedGap, title = "Entry-open filter rejected", style = shape.xcross, location = location.abovebar, color = color.gray, size = size.tiny)
+
+alertcondition(ceEntry, "NIFTY ORB CE spot signal", "ORB CE spot signal; verify source candles and option quotes separately.")
+alertcondition(peEntry, "NIFTY ORB PE spot signal", "ORB PE spot signal; verify source candles and option quotes separately.")

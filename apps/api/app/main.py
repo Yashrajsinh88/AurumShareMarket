@@ -33,6 +33,7 @@ from app.observability.version import PRODUCTION_HARDENING_VERSION
 from app.providers.factory import build_market_data_provider
 from app.providers.news import build_news_provider
 from app.services.ai import AICommandCenterService
+from app.services.alerts import AlertCenterService
 from app.services.gold import GoldIntelligenceService
 from app.services.india import IndiaIntelligenceService
 from app.services.market_stream import MarketStreamService
@@ -65,6 +66,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     await initialize_database()
     redis = await _connect_redis()
     hub = WebSocketHub()
+    alerts = AlertCenterService(SessionFactory, hub=hub, page_limit=settings.alert_page_limit)
     quality = DataQualityEngine(settings.abnormal_price_change_ratio)
     metrics: MetricsRegistry = application.state.metrics
     provider = build_market_data_provider(settings, metrics)
@@ -76,6 +78,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         SessionFactory,
         structure,
         event_mode_lead_minutes=settings.gold_event_mode_lead_minutes,
+        enabled=settings.data_mode == "demo" or settings.live_provider_name == "twelve_upstox",
     )
     india = IndiaIntelligenceService(SessionFactory, structure)
     news_provider = build_news_provider(
@@ -89,6 +92,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         alert_importance_threshold=settings.news_alert_importance_threshold,
         reaction_window_minutes=settings.news_reaction_window_minutes,
         reaction_threshold_percent=settings.news_reaction_threshold_percent,
+        alert_center=alerts if settings.alerts_enabled else None,
     )
     setup_profiles = build_profiles(
         gold_weights=settings.setup_gold_weights,
@@ -108,6 +112,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         setup_profiles,
         action_labels_enabled=settings.enable_action_labels,
         hub=hub,
+        alert_center=alerts if settings.alerts_enabled else None,
+        alert_setup_ready_quality=settings.alert_setup_ready_quality,
+        alerts_setup_invalidation=settings.alerts_setup_invalidation,
     )
     why_moved = WhyMovedService(
         SessionFactory,
@@ -128,6 +135,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         quality_engine=quality,
         hub=hub,
         max_candle_limit=settings.max_candle_limit,
+        live_history_bootstrap_limit=settings.live_history_bootstrap_limit,
+        quote_stale_after_seconds=settings.quote_stale_after_seconds,
         structure_service=structure,
         gold_service=gold,
         india_service=india,
@@ -165,6 +174,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     application.state.gold_intelligence_service = gold
     application.state.india_intelligence_service = india
     application.state.news_intelligence_service = news
+    application.state.alert_center_service = alerts
     application.state.setup_scanner_service = setups
     application.state.why_moved_service = why_moved
     application.state.ai_command_center_service = ai
